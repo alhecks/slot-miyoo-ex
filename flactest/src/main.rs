@@ -52,10 +52,13 @@ impl Speaker {
         unsafe {
             let lib = Library::new(SHIM)?;
             let open = *lib.get::<unsafe extern "C" fn(u32, u32, u32) -> i32>(b"slotao_open\0")?;
+            let write = *lib.get(b"slotao_write\0")?;
+            let queued = *lib.get(b"slotao_queued\0")?;
+            let close = *lib.get(b"slotao_close\0")?;
             let speaker = Speaker {
-                write: *lib.get(b"slotao_write\0")?,
-                queued: *lib.get(b"slotao_queued\0")?,
-                close: *lib.get(b"slotao_close\0")?,
+                write,
+                queued,
+                close,
                 _lib: lib,
             };
             match open(OUT_HZ, 2, PERIOD as u32) {
