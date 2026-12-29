@@ -65,7 +65,7 @@ jobs:
           cd upstream/slot
           git add -A
           cargo fmt --all
-          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot-ui crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
+          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
       - name: Test
         working-directory: upstream/slot
         run: |

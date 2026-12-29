@@ -9,7 +9,10 @@ Everything lives in `crates/slot/src/music`. It draws over `Phase::Shelf`
 instead of adding a phase, so what upstream's phases mean is untouched, and it
 feeds the ring slot already plays through, because MI_AO has one owner. Before a
 core opens it drops its threads and every texture: a GBA game leaves about 2 MB
-free on this device.
+free on this device. With no game in the slot it gets the cases ready before they
+are asked for, and keeps what it read in `System/Cache/Music`.
+
+Both shelves are heard to move. `tools/slide-sounds.py` makes the two sounds.
 
 `blit_turned` gains a fixed-point path for opaque textures, for the disc.
 diff --git a/Cargo.lock b/Cargo.lock
@@ -390,11 +393,379 @@ index 99480a7..56b31b9 100644
  
  [dev-dependencies]
  slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
+diff --git a/crates/slot/assets/cart.pcm b/crates/slot/assets/cart.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..9033e5b10c06160c6d2c6c679b72545e81fcf3d0
+GIT binary patch
+literal 12480
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/crates/slot/assets/case.pcm b/crates/slot/assets/case.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..f560296bd2552ebdc8e53aae64f35ad290b7671d
+GIT binary patch
+literal 12480
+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
+zI}y%%+ArA64s|QLwe)3k%xM%h%0D^shCjW3LU`q{Ugj+#$hmqsB`(l4X=}pWN0T2-
+zPFNAh7VN8IeLH;D{BA_=s9Vv2=)E!L)2vOCF3tPV>!LG6*7Z;D5AyekI1n*5vQpHQ
+zs4dZLqVo71-)3iw)OBBTt5Ej89jxRwC)apUn)&*NH3-+pkulxV)`+bcyEdjxOhk0S
+zh;{y5;Wd4Con_8^6GxnR2ut}$7up!&`>AePw_Z?^_XUn5eU+G!a3XPgQXn~_+Y(zo
+zDg&Iw&JVs9!j}5>_@4L0I`5c7;*tu<^O8m+R!VG|cq(ya;_Rf40>uL#CB2)}HL+dd
+zu7phqXA)jY+?Loq@lw+0q<(>1DG_cytfr9jzVDE4fX{U@JKwYFZ*m_7d!<ZG{v{9=
+z_#&xYpnKqI;BlZqO66c_m$<_H(XOW!Gr}&ni|r7~=aro8zQbV^!Y}!&`dxpQh$0b#
+zB05EU?|&E`9X`WXn~bibX4YFo))Q<mT`DPLpDmmUz7*ewVS%u?@RQ*+{A>N2{B!+T
+z{YAr5!V5;+jMx~N5ZN&5r$`gIBqG+oGR*pRIXkEr+_Hu2BX_#n+Wp!MxC7nGwi#aX
+zRi~hDg>SuYf-m0r)oJHUa}v$ZraIoKsrjAw`c)Vj&RR6izHk3>HwJ%8E*Dskv^r@_
+z((_5>lg=d`N%}M}Ke<`TkYHgq480!PYUGWRscwCvr|mKKEq7F~Rj_gJ+mw>QLctQj
+z%)yH(T~aEiBqrBQ&Y!$L5D4@Qj1G(oObLukE|ao9rHwn!HqePOkj(URXN}Xz`M`;B
+z{v_L&WU?6i4taAQJVhja;X7(@U8%q|VU@f}_47Kb^s5pihL~zvJIT&E-=eU_;c?-k
+z{PF$={`?WyBm5Cv{bRyMh3)noq2I@5g*j#x5y^Ko$4y^z%EUU=oia`ZXSp-OndOvq
+z#yGp3$K<TFd}Dm|!cK){3=f8F4f`t07k1c}!`I&#Wo8hIB@p#(aVxnw+-t$p!ROtX
+z?pe2p?Pw?3xpt22#cMZl)e3vnp0EL%ja6<kF~9@+jHY8fTW%}a>F)ht-r&@f{mE^U
+zvnNL;UkKPh{p8unyORf`>`iGAyc?|U4sj!G7TeS|vy<$wP|qLRJ@&A@XNypKiB-c2
+zG0%R)EZ=pPyFFlHeDE@vLpJwAH|P!`13#o~$eiCZ#%b@&b#^!x*iLhN(Y_nbHfO#w
+z-kIX`bNV>%I76J_P8+A5<C-mIELl@g6K-zHJu?0dW}&gBy|d40?)$};KWqqSoD4f3
+z_FLG*uvf!k!@l)(r^gM>TTUf-^ec1L)8r-(IVBrp5*5n|#JXp6uWqEaev7(!HLf0_
+z>Q>9VZAO|=riZD`M&o9xU-!t5(&{4O=9BKnZhN<)TL4XBT%YR(lY;ky*J#)I6wUR@
+z?yK<nH`lrq?I3VIOg8fXw71$Rwt)@0E8VVcF84xkb#Pj6L~wZUqu{r}W5Edb1$V5w
+zgU!$i<XE$~`>xGHjcf{)PCu3VVXT(N<S{EwIum6Q<OKQ32(pGO@N5T_zg4W2UPY@3
+zb;6@UZNe-y*Gyigxib_r*ExHfGtN!eV|;0S*?f6@`Fz=Z5xzUl?=Y)_lh?Um7Mp&i
+zCN%;}EE6XxIl-Zi`NHfoDJGv&#cAj?W){jjdDz&yK(7Cp8OZ8d&;-axzorsc5AL7R
+zh5CjT)%)b@AKQVptL;Fn^{$;^f3U}`Yx8R@Vy7Nd_ut~ZhUOyk+6jC5+4{C1@%}aU
+zFLxbr<79WR+l?5f4oH`FOS<LUnr<t%zdPIA?k2hAsDmw|evwwoQS<4-h+WCm>S-Cx
+zK|SlfJ!=ozKWY1^V%#RD&7{Ss=)8g_m_(%E?LTBi+QIUzT#ziLp?MD;Z6_|eOU{0u
+zI>%lj`dMZWm5y4bgvn>J)AE=irh=(&+GCkx%xtp^zqH$&ByUMDekZF_7(0EzX$Di<
+zI8B`ze2*XsT4%<aHbndPWh*huK=w~+QxPsnoL+`%el6;sP09FLQ{8PYjgYAZ8C@}|
+zhZ)&RdrYl&AG-*1sm`@V1GR_jH+Hyf2McrCXg0QkuCT)7vZd{dwv&Aa3!iVlwQKD!
+zuxA^u&D1Z}6XUOjg-h)saGqhuW3Bz|8^r!CY$MyyHny#qp&>+k>!<?zsZ@5-@%lZn
+z-UF&N`H-_ZHMK@WxXsD(Jz3kz%Txq9Q)zsi-5_!sD%I~2fsZE_T_T&vv>uSbmL@wI
+zV5XaI&2Q!im|izG%w_P}OGRrrb?tGm=QY#H)H9X9xFEbs53d~)q&5*xjqM&Sj?b=y
+zQ8~`U4CFF7@wqYFaZ?VGS<iuUt&lGk>pTEXU*gB!#~Z&!MAe+=tS+9dD)qVY`aG>X
+zwZ_VPuff$?p<kXSI?JswWUiO(UueG&`y6Kb*w^rtuYgY%+XDuVrds%=T?Lv4>;>#t
+z$rthv|5jy$cG?Xl57rUXMaPpDj^}+eJ7z<<Hker($(325ouIwcr7in}WvPF^jxEo?
+zV%D-#bBLJq26`r8Z{$K~=e0=kBBhe{kht@jT%rzsj@M=Mj%PiI1chh7w;EY{Q_~WD
+zwFc`(rY=?Mk|w{&$kUIBSC3MOSxcrhi+t*BR;Ctsk@7^H`B+0UQa_HRrNd^u-F|QP
+zJ(_hZnHup0=Kfb|PxGm$55~4yQ!THcMKmYtLpZgWM|h^|_6pU}i}n(J?WVnN6Tu~t
+z8e>i(<f2*<ODxN)6s&!g>UvJ1hIE=nqiE5*XV7e#mmbS%bx>@>jP(brX;d1&XXFF;
+zv3M%E>Da|8$_`gmY^ENT((v#05-2u<iS6N_xBD~-zdc93!Xy5S&ih$aE`!`7u=0Ur
+zT9}m)24yg@CYmZ>3Mk$L(IfIFR=HkQ;|G@T^g{CU1>{{%+XDHV`ul9=YLa{azu$%F
+zuSq+`u7y;E$WbELMZL*B=^k?0)l~B5vFkC3U4YSOGyGp|7`z-pCh#`w>;Y#w!JOv$
+z61Y}}m1VSe2&G(_9h@?PP6o}SSwSs7SeAil^|-qOnN5F~HI}$?2KyxQ@w8v#&Aw%K
+za20zKYl%cQQyboiGzZx&J`3aSP?dIBJu<N4RFt`|gSY8`&AyE`AF@u&rdseNnlFCR
+zzUK2HaCq7l@%?MC`G$R<Z)F9U@EZA%J=6`dky_rCC+!zd|B2t0@$6^xI*tl(e`<go
+z@fHoisuDI@47~D^=VyU$Y1ju0BQtf`tM*QE+y%ocRQ*n}@3fb-Y%{v7K)1Q*IUXbj
+zVPieuNGCjaTiDW?)`m|nlQ(wM&iMXru(XHvWY40H_QT7+tpoKPeU~=qN%QRSJ<uCQ
+ze`B%Kso3Rw##q5vTUZeevRmij^_aZW#}0COW;Yj=iD$8wl2~m8s&mz-Pt;)-tUmjM
+zO|Ygm@(NzC8~a&(soV~g(Re`WyD)JcJX#pS?rZQ%W!8MKna!`$VAFUkawI4XW<}@^
+ztKI^wZdhn%FzZ0C?daQE5t=YkJ=kBBxhu)eXFm2;(!n}mm-7Lrc{}_^SR-~(uinD^
+zuO$xno;Y+F(e7fjTLeeGBop}@UFWiYHk*Bu=|mJC5f6`L4|Z6{Qw;*Eflm+{1WNDY
+z&ql-IiQGApXXeqz5_q<XQxY4VaBMeu!-3Fwi4&od6Bk&kt`kFfJ3fhE=$+<B!;Wwc
+zWG>8VR}TDYg566nuoe1sp!)C{x%Zps-V+<{{jb)G@2Rafm6JZ8+Ygimz}kUN+S`2V
+z$1lCW{tf!+j3;Qzj5KC$>abo_WX6hzc8YU@SSB!w0X6R|lOkI(5_+dlyptd|nDq<n
+zgPlN^{h^Zw+tBc5G+hlhmZA4oX#aWWWWuLd-RviA4rqSH)%l?NB`7Zf?Zw>v4Q(mU
+zEeEgf=wT(Otqxh|dZNtD#Av^>E4K&ij==YGpmqcPr())vg^FVLAp=&D9rop=((?=q
+zEQ<A%pq^Nk$RU-7HQ<ED!-gS0=&i}^U`+?IsxGkTHMsP8sCDDhYvfEGuiCR}w*~ta
+z%s^x2p+3y2OFuQit17coiN4EWsihd}Ij}3l=y^C@@DG08X)f=~SA57~ufo2w@b5U9
+z9E5{=L2nnj?Lfod@Izbi<eNDUu?f95aGGQtnEnV7Yrta_EL{mYE5OKW-lwNX{luL=
+z^V}Bt@UZ&x3Db@;N2eL_0(<UP;o42C^&Ydxein736#Sg98y=2tiD50v2!`Gnru-mS
+z1pG>(+4G^3BURD2CSIvFOsNZs^+N4MVw}`gA7uV%Pp`fhy6Xk*ugi0_{zk0=y_TW(
+zVvOP;mX~?U&e-1inugi*Sm$7`-kG!jynBqiaqM8<4RP-p?7J8`b8-spj>5qMAtZOB
+z_fE9;c7{D1e+7+yn)iJxzib2N?cBA4d;b9Y-C*@6+}aCb-YKJlWLQV&^*BuXH*(%N
+zHSe68cQP)8s6<%zJ=~(<o_EGA6Y^&Ry<E(HUJ&$HSO`WGffpVVOHv&!16Q8MD^-Ly
+zm8sTN#XD95*{99>R+Z}>uPVZ<^4wpR=R9^5r=Ozq_bmMur2l-3lN+YxVAL#(o)Pbx
+zmRbBadfr*cgpk$#8@tOP^v+?wr(xnrFg(r~m7}yHV0jq*57G{R#(r?!2QFUQ`=oiF
+zy{k{LI?Qv&=pz-ab0MZ(;k=S}=I%C_c_#u>Pda*M?~<8Omos1<>rziJMj`WmMbJC_
+z_Y}crLl_nfp;!zQii5@ft$DwCtr+dO5MD)i+OtXzvjSk27tC^nFw4p*1rM`W7#AHv
+z%{x=+v5u4hDLw3xLfm_V{2u%6h4^<1&90;06}-?Tv^|eMI{P=49-1DW|8CwD51*5u
+zeG1Ia(9Y7%@$3cKMf$l+e^==>^+e?Dkd@wN)Ocp^F;aM(^G@3$9x{4ocOydF^RP>e
+zM>E2K%rGG<e8`T5Ings0+Inov2bvz91!>QOcv%Qcp8dOd-#m;`Q7RB(mv{0lcL*(y
+zW7+97>l2=305vZTPWuEo??kP4M$<dp`=96~AbTo$4?@;^2S(hY-F$-KHFUm;=3cw}
+z|7_kJ-o4jC7<nk&q#q9_?=<SY5X(HY9)|Gp&SfTnS?Y=1)RWSw=X$*p&>r)`LKymy
+h+`}=777Y($&?pUhdCiOSJ!Jp;minvr|9|@5{{i^)XVm}z
+
+literal 0
+HcmV?d00001
+
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..36da342 100644
+index 1514809..e39a257 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
-@@ -1720,6 +1720,61 @@ impl App {
+@@ -704,6 +704,15 @@ impl App {
+         &mut self.shelves[self.shelf_at].1
+     }
+ 
++    /// Moves the shelf, and is heard if it moved.
++    fn slide(&mut self, step: impl FnOnce(&mut App)) {
++        let was = (self.shelf_at, self.shelf().index);
++        step(self);
++        if (self.shelf_at, self.shelf().index) != was {
++            self.sfx = Some(Sfx::Cart);
++        }
++    }
++
+     fn switch_shelf(&mut self, by: i32) {
+         let Some(to) = self.next_shelf(by) else {
+             return;
+@@ -1720,6 +1729,61 @@ impl App {
          )
      }
  
@@ -456,6 +827,96 @@ index 1514809..36da342 100644
      pub fn input_context(&self) -> slot_input::Context {
          let overlaid = self.game_menu_open()
              || self.in_game_menu().is_some()
+@@ -2461,14 +2525,16 @@ impl App {
+                     self.open_core_picker()
+                 }
+                 _ if self.core_picker.is_some() => self.core_picker_input(action),
+-                Action::PreviousShelf => self.switch_shelf(-1),
+-                Action::NextShelf => self.switch_shelf(1),
++                Action::PreviousShelf => self.slide(|a| a.switch_shelf(-1)),
++                Action::NextShelf => self.slide(|a| a.switch_shelf(1)),
+                 Action::Favorite => self.toggle_favorite(),
+-                Action::GbaDown(Btn::Up) => self.jump_letter(-1),
+-                Action::GbaDown(Btn::Down) => self.jump_letter(1),
+-                Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.shelf_mut().hold_left(now),
++                Action::GbaDown(Btn::Up) => self.slide(|a| a.jump_letter(-1)),
++                Action::GbaDown(Btn::Down) => self.slide(|a| a.jump_letter(1)),
++                Action::ShelfLeft | Action::GbaDown(Btn::Left) => {
++                    self.slide(|a| a.shelf_mut().hold_left(now))
++                }
+                 Action::ShelfRight | Action::GbaDown(Btn::Right) => {
+-                    self.shelf_mut().hold_right(now)
++                    self.slide(|a| a.shelf_mut().hold_right(now))
+                 }
+                 Action::QuickMenu => self.open_quick_menu(),
+                 Action::GbaDown(Btn::A) => self.play_held = Some(now),
+@@ -3188,7 +3254,11 @@ impl App {
+         let next = match &mut self.phase {
+             Phase::Shelf => {
+                 let shelf = &mut self.shelves[at].1;
++                let was = shelf.index;
+                 shelf.tick(now);
++                if shelf.index != was {
++                    self.sfx = Some(Sfx::Cart);
++                }
+                 shelf.update(dt);
+                 None
+             }
+diff --git a/crates/slot/src/audio/sfx.rs b/crates/slot/src/audio/sfx.rs
+index daf0f38..1f5dbf9 100644
+--- a/crates/slot/src/audio/sfx.rs
++++ b/crates/slot/src/audio/sfx.rs
+@@ -1,11 +1,16 @@
+ const INSERT: &[u8] = include_bytes!("../../assets/insert.pcm");
+ const EJECT: &[u8] = include_bytes!("../../assets/eject.pcm");
++const CART: &[u8] = include_bytes!("../../assets/cart.pcm");
++const CASE: &[u8] = include_bytes!("../../assets/case.pcm");
+ const ASSET_HZ: f32 = 48_000.0;
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+ pub enum Sfx {
+     Insert,
+     Eject,
++    /// The game shelf moving on, and the CD shelf.
++    Cart,
++    Case,
+ }
+ 
+ impl Sfx {
+@@ -13,22 +18,25 @@ impl Sfx {
+         match self {
+             Sfx::Insert => 0.097,
+             Sfx::Eject => 0.021,
++            Sfx::Cart | Sfx::Case => 0.0,
+         }
+     }
+ 
+-    pub fn tail(self) -> f32 {
+-        let pcm = match self {
++    fn pcm(self) -> &'static [u8] {
++        match self {
+             Sfx::Insert => INSERT,
+             Sfx::Eject => EJECT,
+-        };
+-        pcm.len() as f32 / 2.0 / ASSET_HZ - self.lead()
++            Sfx::Cart => CART,
++            Sfx::Case => CASE,
++        }
++    }
++
++    pub fn tail(self) -> f32 {
++        self.pcm().len() as f32 / 2.0 / ASSET_HZ - self.lead()
+     }
+ 
+     pub fn render(self, sample_rate: u32) -> Vec<i16> {
+-        let pcm = match self {
+-            Sfx::Insert => INSERT,
+-            Sfx::Eject => EJECT,
+-        };
++        let pcm = self.pcm();
+         let mut out = Vec::with_capacity(pcm.len());
+         for v in resampled(pcm, sample_rate) {
+             let s = v.clamp(-32768.0, 32767.0) as i16;
 diff --git a/crates/slot/src/frontend.rs b/crates/slot/src/frontend.rs
 index a96f949..3599ff5 100644
 --- a/crates/slot/src/frontend.rs
@@ -498,12 +959,232 @@ index 82029ca..5d8b472 100644
  pub mod panel_turn;
  pub mod persist;
  pub mod prefetch;
+diff --git a/crates/slot/src/music/cache.rs b/crates/slot/src/music/cache.rs
+new file mode 100644
+index 0000000..c89c228
+--- /dev/null
++++ b/crates/slot/src/music/cache.rs
+@@ -0,0 +1,214 @@
++//! What a disc's folder boiled down to, kept on the card. Without it every
++//! start-up opens every song for its tags and shrinks every cover again.
++
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++use std::time::UNIX_EPOCH;
++
++use super::cover::Cover;
++use super::library::{Detail, Disc, Track};
++
++const DIR: &str = "System/Cache/Music";
++const VERSION: &str = "slot music 1";
++
++pub struct Cache {
++    path: PathBuf,
++    stamp: String,
++}
++
++impl Cache {
++    /// `art` is every picture in the folder. The stamp covers those and the
++    /// songs, so a new cover or a changed song is read afresh.
++    pub fn of(root: &Path, disc: &Disc, art: &[PathBuf]) -> Cache {
++        let mut hash = FNV;
++        for path in disc.songs.iter().chain(art) {
++            let meta = std::fs::metadata(path).ok();
++            let len = meta.as_ref().map_or(0, |m| m.len());
++            let when = meta
++                .and_then(|m| m.modified().ok())
++                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
++                .map_or(0, |d| d.as_secs());
++            hash = fnv(hash, path.to_string_lossy().as_bytes());
++            hash = fnv(hash, &len.to_le_bytes());
++            hash = fnv(hash, &when.to_le_bytes());
++        }
++        Cache {
++            path: root.join(DIR).join(name(disc)),
++            stamp: format!("{hash:016x}"),
++        }
++    }
++
++    pub fn load(&self, disc: &Disc) -> Option<Detail> {
++        let bytes = std::fs::read(&self.path).ok()?;
++        let mut rest = bytes.as_slice();
++        if line(&mut rest)? != VERSION || line(&mut rest)? != self.stamp {
++            return None;
++        }
++        let count: usize = line(&mut rest)?.parse().ok()?;
++        let title = line(&mut rest)?.to_string();
++        let artist = line(&mut rest)?.to_string();
++        let mut tracks = Vec::new();
++        for _ in 0..count {
++            let mut parts = line(&mut rest)?.splitn(3, '\t');
++            let song: usize = parts.next()?.parse().ok()?;
++            tracks.push(Track {
++                path: disc.songs.get(song)?.clone(),
++                secs: parts.next()?.parse().ok(),
++                title: parts.next()?.to_string(),
++            });
++        }
++        Some(Detail {
++            title,
++            artist,
++            tracks,
++            cover: Arc::new(Cover::from_pixels(rest.to_vec())?),
++        })
++    }
++
++    pub fn save(&self, disc: &Disc, detail: &Detail) {
++        let mut text = format!(
++            "{VERSION}\n{}\n{}\n{}\n{}\n",
++            self.stamp,
++            detail.tracks.len(),
++            flat(&detail.title),
++            flat(&detail.artist)
++        );
++        for t in &detail.tracks {
++            let Some(song) = disc.songs.iter().position(|s| *s == t.path) else {
++                return;
++            };
++            let secs = t.secs.map_or_else(|| "-".to_string(), |s| s.to_string());
++            text.push_str(&format!("{song}\t{secs}\t{}\n", flat(&t.title)));
++        }
++        let mut bytes = text.into_bytes();
++        bytes.extend_from_slice(detail.cover.pixels());
++        let made = self.path.parent().map_or(Ok(()), std::fs::create_dir_all);
++        if let Err(e) = made.and_then(|()| slot_store::atomic_write(&self.path, &bytes)) {
++            eprintln!("slot: music: cache: {e}");
++        }
++    }
++}
++
++/// Drops what was kept for discs that are no longer on the card.
++pub fn prune(root: &Path, discs: &[Disc]) {
++    let Ok(entries) = std::fs::read_dir(root.join(DIR)) else {
++        return;
++    };
++    let names: Vec<String> = discs.iter().map(name).collect();
++    for entry in entries.flatten() {
++        if !names.iter().any(|n| entry.file_name() == n.as_str()) {
++            let _ = std::fs::remove_file(entry.path());
++        }
++    }
++}
++
++fn name(disc: &Disc) -> String {
++    format!("{:016x}", fnv(FNV, disc.dir.to_string_lossy().as_bytes()))
++}
++
++fn line<'a>(rest: &mut &'a [u8]) -> Option<&'a str> {
++    let end = rest.iter().position(|b| *b == b'\n')?;
++    let (line, after) = rest.split_at(end);
++    *rest = &after[1..];
++    std::str::from_utf8(line).ok()
++}
++
++/// A tag may hold a line break, which here would end the field.
++fn flat(s: &str) -> String {
++    s.replace(char::is_control, " ")
++}
++
++const FNV: u64 = 0xcbf2_9ce4_8422_2325;
++
++fn fnv(hash: u64, bytes: &[u8]) -> u64 {
++    bytes.iter().fold(hash, |h, b| {
++        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn disc(root: &Path) -> Disc {
++        let dir = root.join("Music/One");
++        std::fs::create_dir_all(&dir).expect("mkdir");
++        let songs = ["a.flac", "b.flac"].map(|n| dir.join(n));
++        for s in &songs {
++            std::fs::write(s, b"x").expect("write");
++        }
++        Disc {
++            dir,
++            name: "One".into(),
++            songs: songs.to_vec(),
++        }
++    }
++
++    fn detail(disc: &Disc) -> Detail {
++        let track = |i: usize, title: &str, secs| Track {
++            path: disc.songs[i].clone(),
++            title: title.into(),
++            secs,
++        };
++        Detail {
++            title: "Two\nLines".into(),
++            artist: String::new(),
++            tracks: vec![track(1, "B\tside", Some(61)), track(0, "", None)],
++            cover: Arc::new(Cover::blank("One")),
++        }
++    }
++
++    #[test]
++    fn what_was_kept_comes_back() {
++        let root = tempfile::tempdir().expect("temp dir");
++        let disc = disc(root.path());
++        let was = detail(&disc);
++        let cache = Cache::of(root.path(), &disc, &[]);
++        assert!(cache.load(&disc).is_none());
++        cache.save(&disc, &was);
++        let now = cache.load(&disc).expect("kept");
++        assert_eq!(now.title, "Two Lines");
++        assert_eq!(now.artist, "");
++        assert_eq!(now.tracks[0].title, "B side");
++        assert_eq!(now.tracks[0].path, disc.songs[1]);
++        assert_eq!((now.tracks[0].secs, now.tracks[1].secs), (Some(61), None));
++        assert_eq!(now.cover.pixels(), was.cover.pixels());
++    }
++
++    #[test]
++    fn a_changed_folder_is_read_again() {
++        let root = tempfile::tempdir().expect("temp dir");
++        let disc = disc(root.path());
++        Cache::of(root.path(), &disc, &[]).save(&disc, &detail(&disc));
++        let art = disc.dir.join("cover.png");
++        std::fs::write(&art, b"new").expect("write");
++        assert!(Cache::of(root.path(), &disc, &[art]).load(&disc).is_none());
++        std::fs::write(&disc.songs[0], b"longer").expect("write");
++        assert!(Cache::of(root.path(), &disc, &[]).load(&disc).is_none());
++    }
++
++    #[test]
++    fn a_file_cut_short_is_not_believed() {
++        let root = tempfile::tempdir().expect("temp dir");
++        let disc = disc(root.path());
++        let cache = Cache::of(root.path(), &disc, &[]);
++        cache.save(&disc, &detail(&disc));
++        let bytes = std::fs::read(&cache.path).expect("read");
++        for keep in [0, 10, 60, bytes.len() - 1] {
++            std::fs::write(&cache.path, &bytes[..keep]).expect("write");
++            assert!(cache.load(&disc).is_none(), "{keep} bytes");
++        }
++    }
++
++    #[test]
++    fn a_disc_taken_off_the_card_is_forgotten() {
++        let root = tempfile::tempdir().expect("temp dir");
++        let disc = disc(root.path());
++        let cache = Cache::of(root.path(), &disc, &[]);
++        cache.save(&disc, &detail(&disc));
++        prune(root.path(), std::slice::from_ref(&disc));
++        assert!(cache.load(&disc).is_some());
++        prune(root.path(), &[]);
++        assert!(cache.load(&disc).is_none());
++    }
++}
 diff --git a/crates/slot/src/music/cover.rs b/crates/slot/src/music/cover.rs
 new file mode 100644
-index 0000000..00b6118
+index 0000000..2e8ea4c
 --- /dev/null
 +++ b/crates/slot/src/music/cover.rs
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,491 @@
 +//! Album art: decoded once to a small square, then printed on a jewel case and
 +//! on a disc. Pixels only, so all of it can run on a worker.
 +
@@ -553,6 +1234,15 @@ index 0000000..00b6118
 +                None
 +            }
 +        }
++    }
++
++    /// `None` unless it is exactly a cover's worth.
++    pub fn from_pixels(px: Vec<u8>) -> Option<Cover> {
++        (px.len() == (SIDE * SIDE * 3) as usize).then_some(Cover { px })
++    }
++
++    pub fn pixels(&self) -> &[u8] {
++        &self.px
 +    }
 +
 +    /// For a disc with no art: plain card with its name on.
@@ -988,10 +1678,10 @@ index 0000000..00b6118
 +}
 diff --git a/crates/slot/src/music/library.rs b/crates/slot/src/music/library.rs
 new file mode 100644
-index 0000000..fef66d0
+index 0000000..682e07e
 --- /dev/null
 +++ b/crates/slot/src/music/library.rs
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,394 @@
 +//! The CDs on the card. Any folder under `Music` that holds songs is one disc.
 +
 +use std::cmp::Ordering;
@@ -1005,6 +1695,7 @@ index 0000000..fef66d0
 +use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
 +use symphonia::core::probe::{Hint, ProbeResult};
 +
++use super::cache::Cache;
 +use super::cover::Cover;
 +
 +pub const DIR: &str = "Music";
@@ -1086,26 +1777,32 @@ index 0000000..fef66d0
 +    });
 +}
 +
-+/// Everything the shelf and the player show for a disc. Reads every song's
-+/// tags, so it belongs on a worker.
-+pub fn detail(disc: &Disc) -> Detail {
-+    let mut art = folder_art(&disc.dir);
-+    let mut read: Vec<(Tags, Track)> = disc
-+        .songs
-+        .iter()
-+        .map(|path| {
-+            let tags = tags(path, art.is_none());
-+            if art.is_none() {
-+                art = tags.art.as_deref().and_then(Cover::decode);
-+            }
-+            let track = Track {
-+                path: path.clone(),
-+                title: tags.title.clone().unwrap_or_else(|| title_from(path)),
-+                secs: tags.secs,
-+            };
-+            (Tags { art: None, ..tags }, track)
-+        })
-+        .collect();
++/// Everything the shelf and the player show for a disc. The first time, that
++/// reads every song's tags, so it belongs on a worker. `None` once `stop` says
++/// nobody is waiting for it: a game may be, for this to be out of the way.
++pub fn detail(root: &Path, disc: &Disc, stop: &dyn Fn() -> bool) -> Option<Detail> {
++    let pictures = pictures(&disc.dir);
++    let cache = Cache::of(root, disc, &pictures);
++    if let Some(kept) = cache.load(disc) {
++        return Some(kept);
++    }
++    let mut art = folder_art(&pictures);
++    let mut read: Vec<(Tags, Track)> = Vec::new();
++    for path in &disc.songs {
++        if stop() {
++            return None;
++        }
++        let mut tags = tags(path, art.is_none());
++        if let Some(bytes) = tags.art.take() {
++            art = Cover::decode(&bytes);
++        }
++        let track = Track {
++            path: path.clone(),
++            title: tags.title.clone().unwrap_or_else(|| title_from(path)),
++            secs: tags.secs,
++        };
++        read.push((tags, track));
++    }
 +    // Only when every song says where it goes: half a set of numbers sorts
 +    // worse than the file names do.
 +    if read.iter().all(|(t, _)| t.number.is_some()) {
@@ -1117,17 +1814,25 @@ index 0000000..fef66d0
 +        .or_else(|| first(|t| t.artist.as_ref()))
 +        .unwrap_or_default();
 +    let cover = art.unwrap_or_else(|| Cover::blank(&title));
-+    Detail {
++    // A song that would not open may only have been a bad read of the card.
++    let sound = read.iter().all(|(t, _)| t.opened);
++    let detail = Detail {
 +        title,
 +        artist,
 +        tracks: read.into_iter().map(|(_, track)| track).collect(),
 +        cover: Arc::new(cover),
++    };
++    if sound {
++        cache.save(disc, &detail);
 +    }
++    Some(detail)
 +}
 +
-+fn folder_art(dir: &Path) -> Option<Cover> {
-+    let mut pictures: Vec<(usize, PathBuf)> = std::fs::read_dir(dir)
-+        .ok()?
++/// The likeliest cover first.
++fn pictures(dir: &Path) -> Vec<PathBuf> {
++    let mut found: Vec<(usize, PathBuf)> = std::fs::read_dir(dir)
++        .into_iter()
++        .flatten()
 +        .flatten()
 +        .map(|e| e.path())
 +        .filter(|p| has_ext(p, &ART) && !file_name(p).starts_with('.'))
@@ -1138,8 +1843,12 @@ index 0000000..fef66d0
 +            (rank.unwrap_or(ART_NAMES.len()), p)
 +        })
 +        .collect();
-+    pictures.sort();
-+    pictures.iter().find_map(|(_, path)| {
++    found.sort();
++    found.into_iter().map(|(_, path)| path).collect()
++}
++
++fn folder_art(pictures: &[PathBuf]) -> Option<Cover> {
++    pictures.iter().find_map(|path| {
 +        if std::fs::metadata(path).ok()?.len() > ART_MAX_BYTES {
 +            eprintln!("slot: music: {} is too big a cover", path.display());
 +            return None;
@@ -1174,6 +1883,7 @@ index 0000000..fef66d0
 +    number: Option<u32>,
 +    secs: Option<u32>,
 +    art: Option<Vec<u8>>,
++    opened: bool,
 +}
 +
 +fn tags(path: &Path, want_art: bool) -> Tags {
@@ -1185,6 +1895,7 @@ index 0000000..fef66d0
 +            return tags;
 +        }
 +    };
++    tags.opened = true;
 +    tags.secs = length(probed.format.as_ref());
 +    // ID3 comes before an MP3's first frame, so the probe has it; FLAC's
 +    // comments are part of the format.
@@ -1359,24 +2070,27 @@ index 0000000..fef66d0
 +        let dir = root.path().join("Music/Broken");
 +        std::fs::create_dir_all(&dir).expect("mkdir");
 +        std::fs::write(dir.join("01 One.flac"), b"not a song").expect("write");
-+        let detail = detail(&scan(root.path())[0]);
++        let disc = &scan(root.path())[0];
++        let detail = detail(root.path(), disc, &|| false).expect("not stopped");
 +        assert_eq!(detail.title, "Broken");
 +        assert_eq!(detail.tracks[0].title, "One");
 +    }
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..16df140
+index 0000000..f329307
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1015 @@
+@@ -0,0 +1,1048 @@
 +//! The CD shelf: a second shelf beside the games, and the player its discs go
-+//! into. Nothing here runs, and nothing is held, until it is opened.
++//! into. It gets its cases ready as soon as there is no game to be in the way
++//! of, and gives everything back when one starts.
 +//!
 +//! It lies over `Phase::Shelf` rather than being a phase of its own, so the
 +//! menus, the volume, the power button and a sleep all go on working through
 +//! the app exactly as they do on the game shelf.
 +
++mod cache;
 +mod cover;
 +pub mod library;
 +mod player;
@@ -1402,8 +2116,12 @@ index 0000000..16df140
 +const SIDE_SCALE: f32 = 0.78;
 +const PITCH: f32 = 280.0;
 +const CASE_Y: f32 = 82.0;
-+/// Built either side of the one in front, so a flick lands on a finished case.
++/// Drawn either side of the one in front.
 +const NEAR: usize = 2;
++/// Built either side, so a flick lands on a finished case.
++const AHEAD: usize = 3;
++/// With no game in the slot for this long, the cases are made ready.
++const READY_S: f32 = 0.3;
 +
 +/// Narrower than the mouth, which is cut for a cartridge.
 +const SMALL_DISC: u32 = 240;
@@ -1505,6 +2223,10 @@ index 0000000..16df140
 +    /// From the worker, waiting for a compositor to upload them.
 +    arrived: Vec<Made>,
 +    pace: Pace,
++    /// Since the slot emptied, or slot started.
++    free: f32,
++    /// When the worker started, until its first cases are in.
++    asked: Option<Instant>,
 +}
 +
 +impl Music {
@@ -1570,6 +2292,7 @@ index 0000000..16df140
 +    /// A game is starting. It needs the ring to itself and every byte this has.
 +    /// Returns once the music threads are gone.
 +    pub fn release(&mut self) {
++        self.free = 0.0;
 +        if self.worker.is_none() && self.loaded.is_none() && self.hints.is_empty() {
 +            return;
 +        }
@@ -1579,6 +2302,7 @@ index 0000000..16df140
 +        }
 +        self.shed.extend(self.hints.drain(..).map(|(tex, _)| tex));
 +        self.worker = None;
++        self.asked = None;
 +        self.arrived.clear();
 +        self.discs = None;
 +        self.view = View::Closed;
@@ -1626,8 +2350,16 @@ index 0000000..16df140
 +
 +    fn open(&mut self) {
 +        self.view = View::Shelf;
++        // Somewhere to put them, for a card that has none.
++        let _ = std::fs::create_dir_all(self.root.join(library::DIR));
++        self.start();
++    }
++
++    fn start(&mut self) {
++        self.free = 0.0;
 +        if self.worker.is_none() {
 +            self.worker = Worker::spawn(self.root.clone());
++            self.asked = Some(Instant::now());
 +        }
 +    }
 +
@@ -1645,6 +2377,7 @@ index 0000000..16df140
 +        let n = self.count();
 +        if n > 1 {
 +            self.index = (self.index as i32 + by).rem_euclid(n as i32) as usize;
++            self.sfx = Some(Sfx::Case);
 +        }
 +    }
 +
@@ -1723,6 +2456,10 @@ index 0000000..16df140
 +    }
 +
 +    pub fn update(&mut self, dt: f32, now: Millis) {
++        self.free += dt;
++        if self.worker.is_none() && self.free >= READY_S {
++            self.start();
++        }
 +        self.receive();
 +        if let Some((by, due, fired)) = self.held {
 +            if now >= due {
@@ -1787,8 +2524,8 @@ index 0000000..16df140
 +        if n == 0 {
 +            return near;
 +        }
-+        for d in 0..=NEAR {
-+            for i in [self.index + d, self.index + n * NEAR - d] {
++        for d in 0..=AHEAD {
++            for i in [self.index + d, self.index + n * AHEAD - d] {
 +                if !near.contains(&(i % n)) {
 +                    near.push(i % n);
 +                }
@@ -1804,7 +2541,7 @@ index 0000000..16df140
 +        while let Ok(made) = worker.made.try_recv() {
 +            self.arrived.push(made);
 +        }
-+        if self.discs.is_some() && self.shown() {
++        if self.discs.is_some() {
 +            let wanted = self.near();
 +            let here = |i: &usize| {
 +                let landed = |m: &Made| matches!(m, Made::Look(at, ..) if at == i);
@@ -1835,6 +2572,11 @@ index 0000000..16df140
 +                    }
 +                }
 +            }
++        }
++        if let Some(asked) = self.asked.filter(|_| self.settled()) {
++            let ms = asked.elapsed().as_millis();
++            eprintln!("slot: music: cases ready in {ms} ms");
++            self.asked = None;
 +        }
 +        let near = self.near();
 +        let far: Vec<usize> = self
@@ -2310,13 +3052,14 @@ index 0000000..16df140
 +    unsafe {
 +        libc::setpriority(0, 0, 5);
 +    }
-+    let _ = std::fs::create_dir_all(root.join(library::DIR));
 +    let discs = library::scan(root);
 +    eprintln!("slot: music: {} CDs", discs.len());
 +    if tx.send(Made::Discs(discs.clone())).is_err() {
 +        return;
 +    }
++    cache::prune(root, &discs);
 +    let (lock, wake) = shared;
++    let stop = || locked(lock).closed;
 +    loop {
 +        let job = {
 +            let mut q = locked(lock);
@@ -2345,7 +3088,9 @@ index 0000000..16df140
 +                    locked(lock).busy = None;
 +                    continue;
 +                };
-+                let detail = library::detail(disc);
++                let Some(detail) = library::detail(root, disc, &stop) else {
++                    return;
++                };
 +                let faces = [1.0, SIDE_SCALE].map(|k| detail.cover.case(k));
 +                Made::Look(i, detail, Box::new(faces))
 +            }
@@ -3153,10 +3898,10 @@ index 03e192f..405434c 100644
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..73b6d74
+index 0000000..99a8021
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,574 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -3366,6 +4111,12 @@ index 0000000..73b6d74
 +        up as f32 / secs
 +    }
 +
++    fn loudest(&self, secs: f32) -> u16 {
++        let n = (secs * HZ as f32) as usize * 2;
++        let last = &self.heard[self.heard.len() - n..];
++        last.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
++    }
++
 +    fn quiet(&self, secs: f32) -> bool {
 +        let n = (secs * HZ as f32) as usize * 2;
 +        self.heard[self.heard.len() - n..].iter().all(|s| *s == 0)
@@ -3541,6 +4292,95 @@ index 0000000..73b6d74
 +    r.press(Btn::B);
 +    r.find("Plain");
 +    r.shot("13 no cover");
++}
++
++#[test]
++fn the_cases_are_ready_before_the_shelf_is_opened() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    assert_eq!(r.view(), View::Closed);
++    let titles = r.f.music().titles();
++    r.press(Btn::X);
++    assert!(r.f.music().settled(), "nothing left to wait for");
++
++    // The next start finds them on the card, and finds them the same.
++    let kept = r.root.path().join("System/Cache/Music");
++    let count = std::fs::read_dir(&kept).expect("kept").count();
++    assert!(count >= 4, "{count} kept");
++    let mut f = Frontend::boot_with(
++        Box::new(SimPlatform::at(r.root.path().to_path_buf())),
++        Box::new(StubSink::new()),
++    );
++    f.upload_faces(&mut r.c);
++    r.f = f;
++    r.settle();
++    assert_eq!(r.f.music().titles(), titles);
++    r.press(Btn::X);
++    r.run(0.3);
++    r.shot("16 from the card");
++}
++
++#[test]
++fn both_shelves_are_heard_to_move() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    r.run(0.5);
++    assert!(r.quiet(0.2));
++    r.press(Btn::Right);
++    r.run(0.15);
++    assert!(r.loudest(0.2) > 200, "the games");
++    r.run(0.5);
++    assert!(r.quiet(0.2), "and only as they move");
++    r.press(Btn::X);
++    r.run(0.5);
++    assert!(r.quiet(0.2));
++    r.press(Btn::Right);
++    r.run(0.15);
++    assert!(r.loudest(0.2) > 200, "the CDs");
++}
++
++#[test]
++fn a_picture_of_your_own_is_behind_both_shelves() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    let dir = r.root.path().join("Wallpapers");
++    std::fs::create_dir_all(&dir).expect("mkdir");
++    let file = std::fs::File::create(dir.join("Mine.png")).expect("create");
++    let mut e = png::Encoder::new(file, 64, 48);
++    e.set_color(png::ColorType::Rgb);
++    let px: Vec<u8> = (0..64 * 48u32)
++        .flat_map(|i| [20, (i / 64 * 4) as u8, 160])
++        .collect();
++    let mut e = e.write_header().expect("header");
++    e.write_image_data(&px).expect("pixels");
++    drop(e);
++
++    // MENU, General, Wallpaper, left from Default Blur or Default to the end.
++    r.press(Btn::Menu);
++    r.run(0.6);
++    r.press(Btn::A);
++    r.press(Btn::Down);
++    for _ in 0..8 {
++        if r.f.app().wallpaper().key() == "Mine.png" {
++            break;
++        }
++        r.press(Btn::Right);
++    }
++    assert_eq!(r.f.app().wallpaper().key(), "Mine.png");
++    r.run(0.5);
++    r.shot("17 wallpaper setting");
++    r.press(Btn::B);
++    r.press(Btn::B);
++    r.run(0.5);
++    r.shot("18 games on my picture");
++    r.press(Btn::X);
++    r.settle();
++    r.shot("19 CDs on my picture");
++    let (w, px) = (out_w() as usize, r.c.read_frame());
++    let at = (100 * w + 4) * 4;
++    assert!(px[at + 2] > px[at], "blue behind the CDs");
 +}
 +
 +#[test]
