@@ -1,8 +1,9 @@
 A second shelf, for music.
 
-A feature rather than a port fix, and it changes the UI: X on the game shelf
-opens a shelf of CDs, one for each folder of FLAC or MP3 files under `Music`,
-and X goes back. A disc slides into the slot and plays over both shelves until
+A feature rather than a port fix, and it changes the UI: up or down on
+the game shelf slides to a shelf of CDs, one for each folder of FLAC or MP3 files
+under `Music`, and again slides back. Slot's own jump by letter gives up those
+buttons. A disc slides into the slot and plays over both shelves until
 it is ejected or a game starts.
 
 Everything lives in `crates/slot/src/music`. It draws over `Phase::Shelf`
@@ -13,7 +14,10 @@ free on this device. With no game in the slot it gets the cases ready before the
 are asked for, and keeps what it read in `System/Cache/Music`.
 
 Both shelves are heard to move, with a row on the General page to pick the sound
-or turn it off. `tools/slide-sounds.py` makes the sounds.
+or turn it off, and a heavier one for going between them. `tools/slide-sounds.py` makes the sounds.
+
+The Miyoo's clock starts at 2000 with every cold boot, so here slot no longer asks
+for the time or shows it. `kept_time` carries it on from the last boot instead.
 
 `blit_turned` gains a fixed-point path for opaque textures, for the disc.
 diff --git a/Cargo.lock b/Cargo.lock
@@ -333,6 +337,100 @@ index 2b2107e..8aa7eb7 100644
  #[cfg(test)]
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
+diff --git a/crates/slot-power/src/device.rs b/crates/slot-power/src/device.rs
+index fb49006..0214162 100644
+--- a/crates/slot-power/src/device.rs
++++ b/crates/slot-power/src/device.rs
+@@ -871,6 +871,12 @@ impl Platform for DevicePlatform {
+             .unwrap_or(0)
+     }
+ 
++    /// The Miyoo has an rtc and nothing to keep it going: every cold boot is
++    /// 1 January 2000.
++    fn keeps_time(&self) -> bool {
++        false
++    }
++
+     fn set_clock(&mut self, secs: i64) {
+         ran(
+             "date",
+diff --git a/crates/slot-power/src/lib.rs b/crates/slot-power/src/lib.rs
+index 68ccf4d..e282266 100644
+--- a/crates/slot-power/src/lib.rs
++++ b/crates/slot-power/src/lib.rs
+@@ -62,6 +62,13 @@ pub trait Platform: Send {
+     fn root(&self) -> &Path;
+     fn now(&self) -> i64;
+     fn set_clock(&mut self, secs: i64);
++
++    /// Whether the time survives a power off. Where it does not there is no use
++    /// in asking for it or showing it.
++    fn keeps_time(&self) -> bool {
++        true
++    }
++
+     fn set_rumble(&mut self, strength: u16);
+ 
+     /// What to call this handheld on the About sticker. Upstream builds for
+diff --git a/crates/slot-power/src/power.rs b/crates/slot-power/src/power.rs
+index 13b61c0..9df4936 100644
+--- a/crates/slot-power/src/power.rs
++++ b/crates/slot-power/src/power.rs
+@@ -87,6 +87,10 @@ impl Power {
+         self.platform.now()
+     }
+ 
++    pub fn keeps_time(&self) -> bool {
++        self.platform.keeps_time()
++    }
++
+     pub fn set_clock(&mut self, secs: i64) {
+         self.platform.set_clock(secs);
+     }
+diff --git a/crates/slot-power/src/sim.rs b/crates/slot-power/src/sim.rs
+index bf77915..da7837e 100644
+--- a/crates/slot-power/src/sim.rs
++++ b/crates/slot-power/src/sim.rs
+@@ -7,6 +7,7 @@ pub struct SimPlatform {
+     root: PathBuf,
+     offset: i64,
+     stopped: Option<i64>,
++    forgets: bool,
+     motor: Motor,
+     relinks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+ }
+@@ -21,6 +22,7 @@ impl SimPlatform {
+             root,
+             offset: 0,
+             stopped: None,
++            forgets: false,
+             motor: Motor::default(),
+             relinks: std::sync::Arc::default(),
+         }
+@@ -31,6 +33,12 @@ impl SimPlatform {
+         self
+     }
+ 
++    /// A handheld whose clock starts over with every power off.
++    pub fn forgetting_time(mut self) -> Self {
++        self.forgets = true;
++        self
++    }
++
+     pub fn relinks(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+         self.relinks.clone()
+     }
+@@ -78,6 +86,10 @@ impl Platform for SimPlatform {
+         self.stopped.unwrap_or_else(|| system_secs() + self.offset)
+     }
+ 
++    fn keeps_time(&self) -> bool {
++        !self.forgets
++    }
++
+     fn set_clock(&mut self, secs: i64) {
+         match &mut self.stopped {
+             Some(stopped) => *stopped = secs,
 diff --git a/crates/slot-store/src/lib.rs b/crates/slot-store/src/lib.rs
 index 79f85e8..ea4becc 100644
 --- a/crates/slot-store/src/lib.rs
@@ -351,7 +449,7 @@ index 79f85e8..ea4becc 100644
  pub use stamp::{
      civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 diff --git a/crates/slot-store/src/slot_state.rs b/crates/slot-store/src/slot_state.rs
-index 30ce1d2..f300f41 100644
+index 30ce1d2..2a6d35b 100644
 --- a/crates/slot-store/src/slot_state.rs
 +++ b/crates/slot-store/src/slot_state.rs
 @@ -60,6 +60,44 @@ impl Appearance {
@@ -399,56 +497,65 @@ index 30ce1d2..f300f41 100644
  #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
  pub enum WallpaperTint {
      #[default]
-@@ -224,6 +262,7 @@ pub struct SlotState {
+@@ -224,6 +262,8 @@ pub struct SlotState {
      pub wallpaper_tint: WallpaperTint,
      pub show_recents: bool,
      pub show_titles: bool,
++    pub show_music_title: bool,
 +    pub scroll_sound: ScrollSound,
      pub left_stick_dpad: bool,
      pub lid_off_min: Option<u8>,
      pub bezel_gba: BezelPick,
-@@ -365,6 +404,7 @@ impl Default for SlotState {
+@@ -365,6 +405,8 @@ impl Default for SlotState {
              wallpaper_tint: WallpaperTint::Off,
              show_recents: false,
              show_titles: false,
++            show_music_title: false,
 +            scroll_sound: ScrollSound::Clack,
              left_stick_dpad: true,
              lid_off_min: None,
              bezel_gba: BezelPick::Ags102,
-@@ -460,6 +500,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
+@@ -460,6 +502,11 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
      text.push_str(&format!("wallpaper_tint={}\n", s.wallpaper_tint.key()));
      text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
      text.push_str(&format!("show_titles={}\n", s.show_titles as u8));
++    text.push_str(&format!(
++        "show_music_title={}\n",
++        s.show_music_title as u8
++    ));
 +    text.push_str(&format!("scroll_sound={}\n", s.scroll_sound.key()));
      text.push_str(&format!("left_stick_dpad={}\n", s.left_stick_dpad as u8));
      text.push_str(&format!("auto_load={}\n", s.auto_load as u8));
      if let Some(min) = s.lid_off_min {
-@@ -514,6 +555,7 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -514,6 +561,8 @@ fn parse(text: &str) -> Option<SlotState> {
      let mut wallpaper_tint = None;
      let mut show_recents = None;
      let mut show_titles = None;
++    let mut show_music_title = None;
 +    let mut scroll_sound = None;
      let mut left_stick_dpad = None;
      let mut lid_off_min = None;
      let mut bezel_gba = None;
-@@ -555,6 +597,7 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -555,6 +604,8 @@ fn parse(text: &str) -> Option<SlotState> {
              "wallpaper_tint" => wallpaper_tint = WallpaperTint::parse(value),
              "show_recents" => show_recents = flag(value),
              "show_titles" => show_titles = flag(value),
++            "show_music_title" => show_music_title = flag(value),
 +            "scroll_sound" => scroll_sound = ScrollSound::parse(value),
              "left_stick_dpad" => left_stick_dpad = flag(value),
              "lid_off_min" => lid_off_min = value.parse().ok().filter(|m| LID_OFF_MIN.contains(m)),
              "bezel_gba" => bezel_gba = Some(BezelPick::parse(value)),
-@@ -607,6 +650,7 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -607,6 +658,8 @@ fn parse(text: &str) -> Option<SlotState> {
          wallpaper_tint: wallpaper_tint.unwrap_or(fallback.wallpaper_tint),
          show_recents: show_recents.unwrap_or(fallback.show_recents),
          show_titles: show_titles.unwrap_or(fallback.show_titles),
++        show_music_title: show_music_title.unwrap_or(fallback.show_music_title),
 +        scroll_sound: scroll_sound.unwrap_or(fallback.scroll_sound),
          left_stick_dpad: left_stick_dpad.unwrap_or(fallback.left_stick_dpad),
          lid_off_min,
          bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
 diff --git a/crates/slot-store/tests/durability.rs b/crates/slot-store/tests/durability.rs
-index adf112b..50a60a5 100644
+index adf112b..4a14599 100644
 --- a/crates/slot-store/tests/durability.rs
 +++ b/crates/slot-store/tests/durability.rs
 @@ -3,7 +3,7 @@ mod common;
@@ -460,23 +567,25 @@ index adf112b..50a60a5 100644
  };
  use tempfile::tempdir;
  
-@@ -244,6 +244,7 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
+@@ -244,6 +244,8 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
              wallpaper_tint: WallpaperTint::Off,
              show_recents: false,
              show_titles: false,
++            show_music_title: false,
 +            scroll_sound: ScrollSound::Clack,
              left_stick_dpad: true,
              lid_off_min: None,
              bezel_gba: BezelPick::Ags102,
-@@ -276,6 +277,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+@@ -276,6 +278,8 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
          gb_palettes: true,
          gb_palette: GbPalette::parse("GBC Dark Green →A").unwrap(),
          wallpaper_tint: WallpaperTint::Medium,
++        show_music_title: true,
 +        scroll_sound: ScrollSound::Swoop,
          colour_correction_gbc: true,
          shader_gbc: Shader::Grid,
          bezel_gba: BezelPick::None,
-@@ -307,6 +309,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+@@ -307,6 +311,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
          "gb_palette=GBC Dark Green →A",
          "appearance=dark",
          "wallpaper_tint=medium",
@@ -501,62 +610,67 @@ index 768e67a..014bb41 100644
  pub use sticker::{
      draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
 diff --git a/crates/slot-ui/src/quick_menu.rs b/crates/slot-ui/src/quick_menu.rs
-index c5e910f..a75b5f7 100644
+index c5e910f..8d6e2ea 100644
 --- a/crates/slot-ui/src/quick_menu.rs
 +++ b/crates/slot-ui/src/quick_menu.rs
-@@ -91,10 +91,11 @@ pub enum QuickRow {
+@@ -91,10 +91,12 @@ pub enum QuickRow {
      PlayBrightness,
      PlayBlueLight,
      AutoLoad,
 +    ScrollSound,
++    MusicTitle,
  }
  
  impl QuickRow {
 -    pub const ALL: [QuickRow; 80] = [
-+    pub const ALL: [QuickRow; 81] = [
++    pub const ALL: [QuickRow; 82] = [
          QuickRow::FastForward,
          QuickRow::FastForwardSound,
          QuickRow::Screen,
-@@ -175,6 +176,7 @@ impl QuickRow {
+@@ -175,6 +177,8 @@ impl QuickRow {
          QuickRow::PlayBrightness,
          QuickRow::PlayBlueLight,
          QuickRow::AutoLoad,
 +        QuickRow::ScrollSound,
++        QuickRow::MusicTitle,
      ];
  
      pub const MAIN: [QuickRow; 5] = [
-@@ -185,12 +187,13 @@ impl QuickRow {
+@@ -185,12 +189,14 @@ impl QuickRow {
          QuickRow::About,
      ];
  
 -    pub const GENERAL: [QuickRow; 7] = [
-+    pub const GENERAL: [QuickRow; 8] = [
++    pub const GENERAL: [QuickRow; 9] = [
          QuickRow::Theme,
          QuickRow::Wallpaper,
          QuickRow::WallpaperTint,
          QuickRow::Recents,
          QuickRow::ShowTitles,
++        QuickRow::MusicTitle,
 +        QuickRow::ScrollSound,
          QuickRow::LidOff,
          QuickRow::DateTime,
      ];
-@@ -335,6 +338,7 @@ impl QuickRow {
+@@ -335,6 +341,8 @@ impl QuickRow {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
++            | QuickRow::MusicTitle
 +            | QuickRow::ScrollSound
              | QuickRow::LidOff => &QuickRow::GENERAL,
              QuickRow::ControlsShelf | QuickRow::Shortcuts | QuickRow::ControlsInGame => {
                  &QuickRow::CONTROL_PAGES
-@@ -457,6 +461,7 @@ impl QuickRow {
+@@ -457,6 +465,8 @@ impl QuickRow {
              QuickRow::Wallpaper => "Wallpaper",
              QuickRow::Recents => "Recents",
              QuickRow::ShowTitles => "Game Titles",
++            QuickRow::MusicTitle => "Music Title",
 +            QuickRow::ScrollSound => "Scroll Sound",
              QuickRow::WallpaperTint => "Wallpaper Tint",
              QuickRow::Resume => "Resume",
              QuickRow::States => "States",
-@@ -636,10 +641,13 @@ pub enum QuickValue {
+@@ -636,10 +646,13 @@ pub enum QuickValue {
      Level7,
      Level8,
      Level9,
@@ -571,7 +685,7 @@ index c5e910f..a75b5f7 100644
          QuickValue::Speed2,
          QuickValue::Speed3,
          QuickValue::Speed4,
-@@ -673,6 +681,9 @@ impl QuickValue {
+@@ -673,6 +686,9 @@ impl QuickValue {
          QuickValue::Level7,
          QuickValue::Level8,
          QuickValue::Level9,
@@ -581,7 +695,7 @@ index c5e910f..a75b5f7 100644
      ];
  
      pub const LEVELS: [QuickValue; 10] = [
-@@ -736,6 +747,9 @@ impl QuickValue {
+@@ -736,6 +752,9 @@ impl QuickValue {
              QuickValue::Level7 => "7",
              QuickValue::Level8 => "8",
              QuickValue::Level9 => "9",
@@ -624,18 +738,19 @@ index 58bfa94..f15ffe2 100644
          out.push(strip(canvas, front, alpha));
          return;
 diff --git a/crates/slot-ui/tests/quick_menu.rs b/crates/slot-ui/tests/quick_menu.rs
-index 426d905..87c8b3d 100644
+index 426d905..bee87c2 100644
 --- a/crates/slot-ui/tests/quick_menu.rs
 +++ b/crates/slot-ui/tests/quick_menu.rs
-@@ -90,6 +90,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
+@@ -90,6 +90,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
              "Wallpaper Tint",
              "Recents",
              "Game Titles",
++            "Music Title",
 +            "Scroll Sound",
              "Lid Power Off",
              "Date & Time"
          ]
-@@ -234,6 +235,9 @@ fn the_values_read_as_the_menu_prints_them() {
+@@ -234,6 +236,9 @@ fn the_values_read_as_the_menu_prints_them() {
              "7",
              "8",
              "9",
@@ -906,6 +1021,168 @@ z&BszOo0B%Cww3#DmUAsf-Il`LB?9~^7GPN60LKajSe6&_<iUL5@L5=ZZ8mZ^pbB6o
 z5VJOVDuACifM5121fL^<pCN*tz%m0^J`Ujd2$(*?j{lwI{BHlX@3)_{M|cW*hMf8w
 zzIhp7S2mb#Gt2|5d@vg?n`;W|vHxLdfq#(sKu}`6wwVDe9az6JV0MpbThPC?*LUQ+
 LJ6{j`|MvbLN+o7A
+
+literal 0
+HcmV?d00001
+
+diff --git a/crates/slot/assets/clack_deck.pcm b/crates/slot/assets/clack_deck.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..ddae543aa373c782b1eb89724c46079edc8d68b1
+GIT binary patch
+literal 12000
+zcmc(k1(Xy=*Y~Tsdwksp?(V^ZyF;+xmf#KvEbg#u2ofZ?1PBC3(BSSNNC=SNZi_6k
+zHq%!1{cD=}c6r_>InVdK?>R5`u+uZsU0r?eul{xKodYD*ra6~8%Y;-6TNOGud}#QY
+zu+E{WA!j{4_e$3e_e0lR=W<7+bDguO^Aq<y*KTPO36k2-#&j+@CuL&`%y`;?5~(R|
+zLYB%SZ9ggPY%T3x<-U?hiIY^`iH~Koj7#cjZM0fOw`<Rg1Lg$tTfUDjmM6+SxsE--
+zKGIp-ea%_Wb3QmEWO4`z&lj;ia#-Y)i0YBIBElkfg!c$36?EMb;XZD^ri_<MOOt3j
+zGL~oNO-N?elh+`zd>g4jiqTlIfc#EmvWjgmRlb<l;%?HG^r7`=VLF8DC%yPu{s(Vi
+z4$xN^P1$avjbWPO*>ygS?vZunj6K=0)cLLJoNJgn(KX7|$lbuz-g&?=*gnCQtYlZl
+zNX?~Nq$|(Ia+$Y{v07&}(i@*vGA&nXo0P68`%?0x)=v8}?Nr)s?>66$>gSqM-==-9
+zx7Y7#74@F_D{Yu|N=?)@YHw7kE!C!K-SqwXMkCV9Y+N!n8Jo?AW_^~Qea4HDJA4s&
+zMHbP0^sY2SY9*DG+S7Q_pEqa6j5z&MEm95fIlW`jwxw21{WIm4l=u{ul8}-!b#1CW
+ztyEg>w4}6I-m~6wzRy%m4boHeM5B*+lI7&Bxq}oTZAdX<CwKXmd@#?+U$AJz=o|hk
+zk0t9!S^AFFlO9U-<Sp`Cd8WKdj*-{NVe*gCT&biqmyV%T=q6H_9N`j=V^7RnW(VVu
+z-a#*~ztdi8X<8+HhF;GoYu+$_U`zRA(v3Egg5>9Ncjczi!WL&svJra@dkgzy`*iz3
+z`xd)ye{MfvUugf*UeB)C_Sxpz+S^*#>ezDG^4eUs+P3bt*|xLzbUR+B*$UaNDPt73
+zGF(0<eJmZIMd>Wkkf{7PpNOYv#6RbK`4WDKzvLy!B$7-z(_d&q>5;Th*5w6CJ=<1W
+z4*MeeTf5Vd+Y#<C>_6GN*`L@(+k$Lcm0HSg@@ToZd_$TiwUInh0zH7IZA0DkPqK={
+zkuoHdyx<2geg~d~yZA-6l67FkSc3VrS=)SVtTZ|rxedv9ttaR%qlhucIAN4DXPQAQ
+zmOW$*`CcAD+LNW^FCx>AX)}!6l$NL2s6qZDb4Yn|n}5Y^{5zJ99W-m2w~TQ{cH@@5
+zQtziX*Q@Cj^h$bd9JSCp>TUE+@OU%5hF)6FqPulTH{p5l*QICEi|AGLcKRfJn|@0V
+zHfkBujblb8bFg{BEX}5~N30rO$)EBfq%#>$W{`L?nRFmUNgChJhw;MvFE*DoV7htI
+zoNKl)^O)SYYV0!B7)y;s#%g1WaoD(T1eq1hKISs>Pt(cju#xO%cAaS~2d@FX`twQr
+zJHDG=<0{WV8sQ$hNE)dKPwuA%tt^d`c1ZW6FuAJSS&o(C!Po+MJ~$gAcb6;6;qonM
+zmDF9zB3+{2Kw%v853+`gA{|L%QV0LrlD=d**$f|YQWUB)jc%v6s2%I0oiturEuD}a
+zOI*q<my~PDEpdk)azA;HJX{_nPnKuMv*d;HT6wd)PySWDEZ>qJ$dBZ^I64Btr^xN(
+zg7RBww=`O+B58Cl9ggUz<OqD!7VCwQhx`=Z!GGW@_-g(Wy!8iv#a*N%R?`@=mi$T*
+zh=b;!WoUKU5HoKA&8bF9(L6MYO7tChNd6#4$<JgNNcxI&B~3_0l83lSD!<3i@GX2E
+zAI{tH@;r*aW+&NV){lL{JnWYF6ST68S;7o9-x;@z3&ttfIpezV+#qHa#G!*Z-dtn;
+zY9^WytUPN6))ulY>=gS8k$%PA!d~I%FLs9QW^34NHiq?PtyyhWmK9)GSr~INZhFnP
+z=5zCbdELBZo-z-Z+sq%##pWz?ia8S8^fJ5QF703)%&ul{^Gkfb$lPL{#Wf+U9P7%y
+zVF%btmW?;zqxpLNJ5S}&SS^i7H!=jinT&`{CsWA;5=#b=9#{iSpw(qbA(EX$5)V-b
+zAtu*hj1%Zm5I)TU-xMaLNCi@r)W!;LPCg@DNH70*@ni|vL=I!sB*No)Xbswhj-|`7
+zT5nPxje<%wkh)4=Nz<hH(h6yvv>yLgN#9BFh-`1ErBqqUE4ih2^aedfH`DLv6grH4
+zK|e#xYSB+<Ia-<)hprUC|Drf5ff$y-rxoyB6-2ZK&Z>jhHo*DKX-nFccEZ(t=}<a~
+zPNXyF9E`Y(uA-}9E9hc67mUWz-n2EiC`f~866U=ZPcRxxSAhozdBT4KSIc-D2<XMz
+z^X9xh_N{8Xir=bXRn_8k@mVAIw;8_ul(&Gj{99{*Gn(_JIKMux&8vc`5<EW?E0}Zk
+zhTUTq*nYO2&1Vx>fACTd)D&QuSqM{@Y5L4mnAg-z3Nj*Cc2<~GV0A&v7wk(mh0SB%
+zv#sn9`wc`rK+IE^$!t7`M`AC|iMtfxrFc1B8FQ|~8)6PEpa^a8Odb5z9)y3!TVZ}p
+z@oimR6HoaGuZS6zgO%r%Fx%RgcWd624**MF!z(}YWBe+A&P^Up@{>wnrz<F!MCL-1
+ze<FLxadM7aA-Bi_@|3&)5pPKnNg=7w952lG-o$YlK25>5Z^>)&l03)xkH|f8n^cl-
+zIy;8NgbdBKJ)f4hae=V~3gizfI3Rzse53Nb%`4?yk+*p69l59GT%PB%JVWw~%#$r=
+z-`q4`-E41S3Pgovu9E3Mrca{n;hjPryB`F_*~>b9c0URa4Ni6M30fHOQTW$U%{_}l
+zZJ{d_LrRkB8i&=^+KqQ7Ue0@VI-%mT=TFB!EBm5<LejH}&-T7;ko>8-!Z+AkOK)gw
+z(LObb+N#;>I%QWWccCyNJUp^NOz%uPv)sr&DO<LjMz)>V>SxKCd3&ZEQB}gThrDoa
+zvCp)p+2b6q>;>H89ph|&xvttPxi31Kcn&!~4sH>gBPc2KY-rz*DM1NAzM!~}!J&_W
+z?+14XITsurIyNj*M8n9LVOzs~3~3am1h?@lbhNQ$u`QE#%h9yAd{jDZ|K2{xHPiXC
+zr%zCUkV0Xh;dLWQN9K*Z99|{#S+Fmtnd_iypd-@eQf|-?UR%GeCVQ8q{E;00E+X;T
+zOCupR;r!FPkFq}e^g-kMeeYkmC*Lc3uk+oB_kO)U_(6$><nfTFRi7<*mi5KP=gVH^
+zdi7IctHevMFTY-$SS4}D>n3m4zpeW2-n$XWD^f0}wn)3<yP~bs4w=i?W$ZmViIr5T
+zfPBt2%YMwEy5|Pf3yu#?44D;@FKlhtuCVy9vf&5Au7%zSnHH4G9q+hetETLt2l)l#
+zrIt<Y=bi0ck`|L%K1E9|lpLS@G>IgiOnQ;DEooU&T2kL+BY8v0mDHYTKcp@3zVx<M
+zQ`MX5BW<)kT05ql*KFEGHMjcOSI1Y|cQ&n6+T_%T)Ltn@a)*=(saew|rAgj$-mbnZ
+zIA@x=P#vI+);`lZXtlMwYA4mEuJgU|wNab-O8acSFTAC^acNW2PNp_XO-!kj(lfb8
+za@FMU<ig1XlYdR#obq*Ql(&R$vKphunUnZQdRFGPr;g4p$+ID7eQ?RpHet2H6T&w}
+z<c_=+**5A$RI}(a(bZ!r$1IB(7}FtUR?PgE=`q=2SoFo{ozZQgb44GCS{^krYD!d#
+zsG3n<M12$0BkGf=<j8Z8y&`Rq4I<iw4-M-TT05juaPgom?jK#voKNhRY&(=C@^tAw
+zG_W01dIwgkm+fL>*&wz8S->9T0Oj~1p2SCx7`l_@mkj9>`8)Yf<X*)UqP&oo$(j@=
+zou!}B&&dS7m|erZHr}|Yx7HtM3p7dFs&-LB)vLbsz6HMSzLLI=d}-d_y@$O^y{o+|
+zz2ADLd3ShsdY^euc`td7cn`srdS`mac?Wv?;Qw&%bngc5ZEq#tPUOA1x<gy7Pcg=s
+zGuc``kF244rS0-}$}n3CyJ}zSDC=C~40g45Ed;mET`ycWTsvHgU7xyMIY&5OJBB#!
+z+DqA2*i@yqvRZb?<0KU-UVxq>(?~t!0+)~njDp4m^IL2wYs+MI6gy*>x!34w1RERm
+zn#hJ%XzjI7?V`F!?V*-Z!&I*?!FS1b!gtDd!S~RY<_lMAs9&k8)mv())<XM6JFTT?
+zS&-3H#{V$=wzdJJyi=#DR2}W};_2?EwM_dnwSMa5l<p}h$qSPkCcjJCnlw78SyHj2
+z{7Ko9vL=;EYMnGWX;+ew)GT>pa!|@3)CBEQuVTd<Nh|LC!5ih9=zH$#s2)-CYI8JQ
+z8=^neyCahrW;)nfRu!2@9P<A=bcR$4QHxbVY~R~T*tgk>IaWFB&hE~gPU@=W>gSr{
+z+U7dyI_BE%TI-5;^>I~ld0e-ho19-c>o~JG-#RWj_B(!dY;o*zoOC>K*qo)EUpSXJ
+zuR0@K&0RBHzq#!08tz#4M)z&E(^J^f)YIQH(X-gI-m}fK)ANgGi)XcGj%TE&v!|LT
+zhevZ?bMJ7^boX-CbVs>gyH2^5yN0-GyCPh-oU5FjoMFymj@}O0vBaLwzQI<|wn7P0
+zCdi3WTj>b)+xe&kM<S!@%U+wYrpsJw)HhP}O?rR5tZvgEX&1D^+5y-}?TYqHGqp_c
+zePg}1K2D#n|Df;G59!DCWBO73fW8Y?t<vY|ar#JH-A!+$H$s#v;{2j|0X>hNQ_rer
+z)?@T&SOhFw57mQ_o7;4T-29bxA9pyV?b6n1^R&sR1bb_pwRW%$T2F1bHcQ)#?<uON
+zp}4CK{a<FhH5!_0O>TC?%8KLzk$rwd`XP6qv@UX%1N1e`D%C))JVu%=Ek~BK3ARC6
+zBP~UxHdPuW4U|4d9n(mvhDxb`lvxUrOk8uD{zi8rH<>{P(^klEGf^+OMs}la{*tsH
+zrAY)b((C*XU&m)-2kyta@HYNzqB&l>AiE!f&)1-q`JF$*o*aQaxjZuS=E#EElGdat
+zsfmm@GqRdTsL58KqG`l)@VD$Jn}a;D1Tu_^<|=cTS<lR7rW${so|tV6Gujz7jiN?o
+z!)56D8~urXTmMu4T|cXz)=&8Te;h~W^vn1>LHFq%BbV`s(bkAXO>)e5f!d}XV!PSA
+zXU4FmY$`j*l35YnjW6J*xtHf9&BzE;T?fc@?ENm(TSaL_<Zz9Uy|qU6)*ks=7uucn
+zr2UZxjzP9IkA6>g&{N1J-%=NH#p+TgWR6RuebNm{ld_?5=_*e`9dS~ABHNV$N<F2Q
+zGEG^l98>Norjo^0!PeR~6xHe`+iBZFn`z4gC8=-kY#(NyYM*akZQo?yZvO?g&A!pT
+z(muyN*51qB6z7E56K%g@#l_m1p!!WxPAUtP-bzJOyLaU6@^n-)<xz*flFmvSrLPg)
+zmQqD2r{s{{Ad@{#e?s0l0eNUk<f(b6i@rsTbdY?H%)39L^D&7b8o$GjB6d@GZ)9IZ
+zkhLYUi>MW5vw^G$E5aP?v3bN?iu}Hbnb%Z}-;K4#2&18q4HfNCklzEe2k8&BecHF$
+z0Ii``So3Ia)obc;bsJP{zWTK~MV+9IQ^%{5)Hrpvx>#MKZdDJe=b&&eRYMKda%iQr
+znp!ImKSGPs7HgZZ^3H2_&^I7hFM0KHdIMCqgHXFJ)PK|u>X*QRiW)YzQO;<9>Uyv-
+z*;rs~F!mYejk{PMvKeC*Hmjgc?P-oN=b0PL<K}JTu+gY)TC)*s2|L1`un=AWeSz8h
+zAhO6zQ19XBa$F%2^7_s+9{qv4)Pb6z4OYx@>5z0s(xs2&GICS7r#x2vR{lZWEB}UC
+z@ujTEP9<8&trSx#C^eNvN=v1K(had6pbSyIR7NNxl~KxQ{2!^rD#Mjw%3yrcSLvyI
+zu5?j4D(#duN-L#>(p+h(G=VjSiPt80FH9UYQW_|AF?JQDyix*WWrdbWN{am0U!!h9
+zr92L^YAlzQqh(dPEgg}*m!?QPq`Fw&4)iO|(oJ+G9f00KDH=gjK)^n-oJ>T`)c_T2
+zIPrmilYBF3&C&b|R1@WSZcw1Ir|c>_!FIBB>^l~Z{d@@P$vUzY=mS(obx;EJK@Jwp
+zf>9wDW-_Y2d#L<>11met4d?>QHYb^1VfSkfZmOB3&3tAi(}TW23U-$J#x>)jaR%%3
+zfU(EeX>2pLV$E;C-|cv}2cI4_P9vIEP}@E>5{)#2nnC7A7^5`CYGQUY`<bK6cu=|7
+zJZN6Po!^-<=28gNaTC^s4Q7*2ldNGo*m3p;YMVslAP!U`Inc={gZ!i(w5uJopbsCy
+zN1{hGgMW+u%^JRm{{oFWgBt!ebS#;3^a(SOe9*sYs4zN^KG2M*WIoo<R&odx#&uK+
+z$%LSO%YrQ6W7L5Sp&nha-oB*c=yX(li%|2er#~a_*+&m!J)TB1&e03>BJ2V^57qq@
+znsSUDLT6zIR_l6b@DgavOlbL7^cn`yUbGw3s3kfF^=VDiniX)L5~xE9(!4Ym&5k=~
+zqS1(J7-r$7PHID6ffF4SP6}$8SL7M$nY)<j6>@=`A;+M2zmP3t16fTLlW)=InS?&d
+zP&`>z)Y46%*_H9Mg-8w(g)RgI8?X6eeiI%!!w>Ua=y0s#%lSgAn>ciI#_$n*DE6R!
+z(2gEhP2J(suCQ*f?s(sW_ry1Su|Et%PjLu3NnhcLk;sw8@UeUxAI~Si`;%akVN>4Q
+zRA|vuuqe*4&a%!EXNt3?@@afJ?jMgz@EgozF34Sg409=VmhUmYA5k4{N3ZDsYQ)q0
+zJip9uAcuL%6A@7jy#xmd!P8|Wxk*7%936>@=qA)6_0gGVPFiBeYKI!UGyKtwbSIya
+zFR)H5`vS+G!@A>}uIM{-#(5pkw`dE`wI;2wPkxGBr76Z~gq2kvno<W{idxwFYLMz6
+zs4A=q{44B}_f`qDYbDH}B6=DXuxFM-2jpW!pd@Bi6miIpjz><+H50lYq3DX(5fhX9
+z@Fa;mfj`8`y^iO*fan|txqJCe^o%yb2dfdK#qi2pcqks;ngTzMgGWcg|6ideIuy|u
+zjHnDmMcqGx4Z!<>d=N~;YbYZ2r9Wn|{-}-mm#B!i2%Grc(jzG%I1MqHff&u?v-q40
+zF<R}9(NBCER@+|8`Z#8P9)$hHZ}Izx(@XviJG8+mA{B(p<0JG#@}lok0=}sPPuB5w
+zep(|=oe_;**vSSXONm8KX*{}0)6kilNoJ!HFrO?Wi?GKpCo4hw8g%1+0QVcwC;SO3
+zU>n(im9QI`(|)XpL+I!oBPYlytdX-=*%$D8!6kB;Tt#2z8dlE@aueNz+ps(T*TlP9
+z`1}UG{|o0`K`-xja-RH#F-~H%!x(uF*$J)KjQg&^ES4ajnnS+E94BJ7Be3rJWB%R2
+z(PyBiF^H)NLMniO;)s1-L_Q0NhC&AsCo)z-4EQA(EAj=r^Z>EHfgZ>ue$F5L!+ams
+z=Qim01}NDIfAr_T`_mAcu{;)$9Eg?J11qy5x-BiyGqQRuRncE5$4m3#*!v6cygV1r
+zj;>H99u2(=;~}VJJlxHl+yS%0Y<?3*;u9x2-X820!90|Q^9b}QWB5n7J{z<)7e>p^
+z3u4@2yd>^W*5Avi!mFdhQ^()AYKoqZ=md2@4%r=A(FgPm0dFHQ<B1?>2FUpqedDEk
+z6`0uwws-o8Ie}j#F7PXO{<~187yK=Hi~9R6q2MJ4G`k4;gyrGQnplZVv92vzdXoY0
+z`UrS`0+f6PnFS48h`1~VA?pyOO(0`CxY&c(2_}yFiTDjsy$Bwzyr<zNB7YZMq6g^T
+zJ|<7F3nZX(^aA~(mr&e9*lXCE3?|--&tKt;7dZPFu6m5C?_-?XAm|!M`vdnlhmP^7
+z_w4Kjp<6Jc^<Za(pPjiNI}VJGhh~2T>MeRYL4jI9c^YD6REM^dhkg`;w&jH%GJ~Hm
+zzivo`LH$zUt5?|D9>H@r_@AKXJm@(AZQl>Y+z#dZ(XSrMpr`YptzSbsCPSx3LpO#&
+z75bqU`8gE6BlgeM=;Jlxjd=s~>}sL6R}~$;N{De;?6IX0@e+u8QAEEmF9Zq-g02ru
+zd{zin80Qqlxy5l!DO_2`PfA6MRT*OnT597C4g8(X=KkK{XXqVv^fS`~`%6ENJp?*6
+z0<#?F=OzxCBNRuFvl6ReJ$81%&K~RuN0IBC1wEJjdUFr_BtT1(c$%Le87nOaD=r!<
+zF9$qW5Gq^}x>FG()qsB+AP;B`Z?}c=cY*r!#LhVYkr;;jaim{?CXy-0u7w88f(FgQ
+zivJF=TZRa(@~hA~#8aryCaBQQejVD5IPU~=yP!t9LEau{(q80f8BKg5zS)hle!<y0
+zK<PGI{WG*>Bl!_yt^*~jahGMd+alccTPV#p(3&`KJ_*E(!Tg3}o`W&pKA89C*uy$v
+zRkVTfG{cTnA5T{UJ5(j`QwGmm%)k5Oh8MD6_lW{U!Ni6ANAl~C3V$W>H_++?{sdZd
+z7dgT;zZzXY-}*F&Itpdq50C!>P1*ug`Vqa6HCV?h5R*m7Am(9jnvFQcW0#nQ{b>^R
+zk?~mfqmdoNB9_CU1H=6Ll-Q{TA;w~_`f#@j>|EBamA-GK?_9$%lGwYfY(nf;B8RZ{
+zrVsOn@1U3>gIMLyA=X1}He=q~K+P^_&H+5lQ9RXYuydYY#BOyJ&wCRZd>?D+DQbvU
+z@J15Wmk%6?Uo2!|14|y{8sYF>3|3+`_%b(?sQ~t}qEPr!(D`yu`$|}|)!_SDh(J9M
+z)(DI>!>1xgs0{9^;@j%58ql(uII9-2irP504yo(6dbsNE%sNAyD{>K$jad1Jm63>?
+zL}Vo5P9h5lWFTeU=O868%VL;o5wK7Y^UjYIkq6I^6Hk&ISxFXXZ6-Wh6ta_W5E24L
+zf{-`5uyfn-3yzFzMf}5$N$`pW-*~}I3ihxh=+GPNWUoNb3wZAteE0-w@gZ2ck8JHO
+zJbN4Yz)h&sb$I$OXw_9H{uQj-KcHHd&}p~`yMSn%#}0T7)CoK5w_mY82s`sP7Wm#e
+z+qzPWA;!AkANO~Re+hTG47-9m{|WmG^SF-r+{C<YV}5rr&-<9~LlE#7vww=GNWina
+zz%wP{+1}t8-{DD<K}8y#+=t&jHRLrW_~0OfU@gh;5`OxIznt)!2i^;Y7enF8aAZD_
+z@N6{vn+bl-3~y%zL)l?D5P@8XLvBPPFNn&A$mB<S3c?D(3d4%Piu$b>Vpt53w5$a3
+zsDHA+dDd0d2x2TTrWjk?qkx|UabLlMAR-scq9QxyD9FeRv*?KS^AUmP5sZYsr^Msu
+z#OWu+1}_L&r1!kwCn<Qz@H3;rZx%PH@5xDmS1o!H;b)5=!B7HBa3n|)EIoof^b;kR
+z5>yGh>$f|IpCHV#TZrg?VuACms|5kV#HeC?!GfSc@F0k=m=IK0Tv%kh#Eiwf1s?%I
+z1S2V+B*2M9iumm_K#Ro-g?}t&0@Mg@Trk0oMUTagMUY@fP-Jl=ND?dw`^Zm}h*1_l
+zS6TgRWkc*N!USc4v;WMjv#r0@7=i&|VswiIL4)8y=!LLoSd^cPNdGJa8-fnOhovJy
+z{$~<u;=)r}q}Z`q1TFG=S}c7b1PcnxSkwq^gxaVuiyfgl!n-Mcf`s}AhJ?NKlO&W#
+zn23uYO4v)ky})V~_B?|L&i-F4<F$eDtkDGv!mRsRbFioo^AhtDGZl0QJ_3XYEfH!W
+zC=rUH`JdPDvm&&G31|5AMQDu0jG#tnjWFRsyI*qzJr+NLAd4YEkx(IFA`(K4EEDk&
+zx)d<MmSuvl4^2e&@9e`f#k;^bLLmZX-OVDxVnR@1nV6yAU1*3fK}diRhhI@FP6E1O
+z(IV7ESo%NVC*d!_jnErm7CXYL!n+nhLVtv%y*I&<MU#k%*v~ApqGkQH_)7mPBKn_M
+z`Zd;3#!&-zvUsrWZp}t$hcIiV79SQN79#;pgr)>ov1qY)Nhc;ijnEol!g~RBEP5<{
+z0t^X{3y#uRvJ}aRO@JyZUKU*<ei<zg*MEM^ct!egVBCy6q%#rV!kV3!X@Czgd$AHM
+zJ+W4X^`v4S5@ykokr#^`K}~=giyT2ufFFyXbc)hR%E*&gy#Z|sL@Xm=0n+~eUNeqp
+z9S81by;?J|{)+ioCgyCJMMyd&;_0k)5>OZ6f%J70I0|?yKu$V6A2Jl6DByn)i*yS_
+zDdTH^umApQ#!=Ic)9-E_1!k6!jt?0TPh@eDk(CeiCE%Bg+z8L5(-Y7hi=d1Y1!540
+zN&0IbUjOu(F~a}#_@Ax}e3yQ|^rOI>(qGf(Z5^dkl93eanLqT#hwswKv5wL`YaInv
+zX8NlYjeqwyW9<H?kN@5M{wo)OS^n!&{3|K{M9YW%u{`+i{(k83|BZM5ZdQNy*@sW{
+IzxnR}0O&u-IRF3v
 
 literal 0
 HcmV?d00001
@@ -1291,6 +1568,210 @@ R@BZiYPn-Yz`@i@5KLF$)@~r>>
 literal 0
 HcmV?d00001
 
+diff --git a/crates/slot/assets/swoop_deck.pcm b/crates/slot/assets/swoop_deck.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..9fc67de63f1346470c377b81769d7ee5e84ea236
+GIT binary patch
+literal 12000
+zcmeHtWt0?0^lw$`*zT+=>@FHC5Zr=0VMA~Y!Gk+l+$HGZ?j*Pc3APX*K!9MuorQHB
+zpXurDs(N>p^S=DgdGEvf{H9KI_f%Kix?0uU_lMB`|NXyffU*DESd1{-{!%gGpafd}
+zXZb%<U?so6{lGk5{soQ{3W1_SWl+ET547neZC~zu=@aPpWptp|m$?EQ@W2gUQaB`(
+zoWJlHXcdrHQokG}B*A|X$tCB&y?`Wq2@Rp-I>1|CbU?nqy)QFs%+FM)UMLC_wS-T-
+zq&2{Kpx2k4D)T|{Fn7uM3#|YpR5FVSGHJj$Ejb3p1m*}7p@at!nUS%CzW|paGC&oO
+z4)Y;IU`$|U9gZ5z7ibB{7vMfXodcO<WI@4D1MLA>1LHZ6NGPEnm^+{?1g&Q1XGP&q
+zBH$_<g`rp&7lcCK7&r$59}+T^P&2``rGyV1By%zsXu%Fw1<b~B*e9sjER$uhT$T@Q
+zF1T0B3gNyE`~|p^fCm|7{KBgRl|nHn650Yh2PAXD7!Qna!w4tK1FCkQ^}nh4m{`JT
+zEGmP_!MIoy1y`j}0@Sadr4)(>{zHN1ppvVQ64?;)g9QSba|2~ZiQfdQs=$8-R2OjV
+z2L1v*&4GLhli@m`{Xm-xI`=`p4<LyL3PJ&kO2CJUJz%%k3-*jXXX)$}^vDOE73iw~
+zO&*m64waG?5p*hod?utZ15gbDO~(VjA<%AxV*<!w02?Y`6AxHO22P4#qz)SOupsCY
+zf$E~>s0xgUhwDP<Sp=FX0xNnzJB|{LBjAn<w9KFvGf-9FPQW`fpyUS*AFzk)Z+4ko
+zgX1mGEn$J#d6dIGv#abPdjwpIFh2vz0pGWxW~d{YfQF-PXb75)2Ee%r(60hI4+j3+
+z;IU@#h9VXUXC7$1V{h4Ouzo;mZ$T?>Vb+^$ANv#LyUTuOFWDxxr9@vJp`{RJd<%2m
+z2mSxUu0YET7~=vxXRtTW*9q1S#Caa*G9OxFL3=uke!z~g6YMBR;)JLP_^So^fc`Vk
+zZ!Gxfx2PI;l?Uwco+ZGQ3NsY|{rhm#SO{qE3TP}EX!?M9D2fB_Bj6Z^(%Dirm;K1*
+zup_|B-|Q*a!UglzK~2zD^gSAlT7#eQD7wT~KQIgGg1V#SXdQZruA`}F4_bkGqI$>+
+zoIPM>uvP{;3388M)7UaLi_KtrLDovB66yf8K4|f4km(g@iLyJu)g#cx9gzG5%vlTO
+z_>Elv9tBh#<oXQKg`wIYseo)O20Ww?v=k5aU@+n|*y2yN3uX<(d|lKV%||oPRrDt+
+zLVMvn0s7Si-IPVetT|{1gAX<WAE}B~qoZgG8iQs7x4*JqSXYqz8OT429cHW8e72Sy
+z0`GXj%A&bI;|SV^UZAaLC)73Q6#5HIMgw8&Mwp=+c&G}TgqLXNIV*=2g75qS^K3yE
+z(Rg$a{RU+(^skQEgO==UIBEl$Plsq~1Z5C%z|3dCTVAkktODrH3pBn*ozOhik}YJN
+zSsdF$gIIf(#A>kS%*-O8eNM@0b01>i7E6JVH-J|WT?F3=g$OPWTI$Yvv9H;$;58dS
+zrWml|ER+hzUf|P1&^WNddR7i-?t|F8#(IKhy=Sw5s-F!3o1O$6_6Ga&s4a3r`)yVQ
+zZ9^Y{D+_R*!5RVm1;Eo7SoiF#6Wlun(k?>p;i?mwgT4U?c7m1{g08Y4qW)$L(GO@9
+zE6bWPO53qvVC4=F6+K{0oQZCsY;*&9WwWo*JoEuY<5su`^+A163L1(2f%pky4Ou=_
+zX?@loVr3b-N!vq&q`-^^VICuT1k(S@R)fD>V&6b)&SoNeM|VPGg`)Q`cQc60Gw`n`
+zYKNwvM))e&eF<1~KKO1ouw+}%jn4Lf6_$fHeq;wAHrFvX-AX6Y$@EW}4E``5N%$E`
+z!H@7D+!Ozfm*QLa4}1gn!QbOTWW}+l20DQrKs;Oq4?hdGn*=;g1RIrOPiY=aW$jpJ
+zdYV3^<7omFXjl4yCeuUUJ8NNOGod<oE3SiIgPoc}bd^N~=n7he?C37*0(~yBH1Lf5
+zY$Ge65tP#3=~OxrRx6O2ZDy6A{VMSN18}e%H{>wxhf{%vBy<7pG(b;TU$&d|0slR~
+zdVsYTAva3K5AXmy9?!vNz^iXVbc_Q_G{CEXgZg+1zJ&fjKjI)Ly}4XG1L&#jI(Ysn
+zR!n_#DpTkLR*Lmu2f=4{u&L}XmQGD<I5VOGb{^K-hAbZbt%KGpbOvcd<LECmkHpcP
+zbQD`pJF!;mIsJ}RXHo15wX%AwE;~t=Q5iI0L>x|sT{8t;ht>Ka*yl$ia@oLd7<Ur)
+z#Y6CPHXH3>AL&nQ0^0(*ZA87K3i0b_NI80lt^!LoWwlr;=<hn(4He-GbQ~y-fmoS@
+zVljtXq4OvPKW0<WOT<9yf3bncPM6RuGM4nwFY1W?0amZY7J~)O;m+XKC%~85qmk?!
+z`wNu@t^E#be|=avx4>%i8hvEnqeQfoP9WPzM^XVKzXX!DL@R;rBV^{1xl5Sm-r?C?
+zd2TI_d4(hRF<uLLmAEFjBdU%sz+UJ<Q}G9Skj`gq(N$I!H-Oba0=*wb6LAGxgR6nB
+zp)%YvJc-+ad3*@Cih{c{(MVh!&%_#DhF;P^XbdimlW-oJOrOwkWI6Sdv2++Ra=o#c
+z+luakg&N}?5IJ*^2s-QsYr$YdAkI0Mp$(tK@8`zi>aZEc)5>f)+Q7a=CukSioxIU{
+z==bzf`aC^dYo<r*Z*)$7px+~-*;aHKBCLSaqlDeSw`h54p-spq(vC{B7cJ69=@I%3
+zGFi{k2hz)wu_>$;>VyB~YY1(`Z9=^8y;xfmq)f59e9tgJ8ZK{<3dMuMT%kF46a4}{
+zGz@))bs>$7Br2&&H_<xi6!=$fy)#(rf<BFm)+^`*^f`Ns#^Wb=8!qOJd=tJ2S0CRe
+zE3^#qghexzo?sp6GUTBm{ZnmBHjtMr1tO_58_0Zkh|p2I$CnWl;jl17kc2{@62`mG
+zGE^BqhgeI}H)~1i2LCa?Rb8NlD)qHl+97qT`bbOCdTTQ^pT0=HN&cXZ>3#GB{Ng>U
+z3VY8^^pZcs-{teUPQn^K8)vh9XcZ1;wdjv53uV#SG>27X$7mV4O>YL0Edz;0!>Ta^
+z&p;`hj1Td%xmbLZRc5>BXYzp5VyEFrMCOvweL95Prhn^QwP+fJgZW?3V)Ow2jmyKj
+zw^1Le{mSm5_4K$NM)#3uHVIa;5v(jdr#)6*t4Fo%`fx&MIST89ut}I9a8h^awfIJe
+z;<Jz!ALp0gws;Bt15II=#p>5|r!L`NxifeLt}8T<Hj49wQQ-g05uun{L)XyhtOK&}
+zbx<yC0{ac6>BNNE(H&$O`jP)$D98PP&QdSXnE^ZdX}Xp0`XjnoOV@d=yn0@_rKRd$
+zbIs7N)QURdC#WykjQ+yIxGK0SR|eL^mnf0X!|~Y2Tlg*9ecX=UjO%hs#V(?o`v&$Y
+z7wM$!R~Pte>2=hvXhq^6zq7{Z0N%@1XtI9R|H}VLZ%m%*b2MH1O<$=F)O%<ST_&Fx
+z;>y6whmBhRuSBy!2dReU!b4#a_f}}i@8N2|-k{+y@io4MMj3Jp<K%DTedsvffxpg-
+zAX5bG&#I%cuqXelo79&&JRhQ^coIA*m7`W}32KQ2TtHfKR@{`WXIDrSnxeOa9Uw~A
+z>0UO0T%Zo7@vCrEeg-#;Z_C}l3%La>RLj;*Xvg%6bOT+2JK)hciZA3r1KeHI16H3+
+zcnGS)#YxAF2E$Xs48vl>PJ>rA8V*a-g`50ozNxrbcq61r2e}N?6!%B1Njvr{eW=wy
+z%k)WlmO4hW=?3uHYFcyuG4Q&hdQZ)$6>9CYTl5LM9#r)nbZz&jo|^vE+HqEeqr!Tz
+zo!nVIFW6BIna*<k)3uH2WU`umP4bA~FRzUuSN(0tD`H{g^(*u_?B98G96lwq5WkWi
+z2)_$P@rFQ5ElhP~(NM%ELChP#f-h(Xwwny%mh#QG@^meqB*jQQ#hpSQ?iXp9xDfqB
+zFZ(vAtw?DuTl$IL&DRs%Vnx2O&|X*}T@{XU_0dXNS?{A2>1F8{ynuJ{D`B<H<{Hy{
+z^@MWT8}7U1sjY;28~B>}V!aF0McQrBikxB-@J)1EdrW<(3+&(zFy>y<OzLOtXukFi
+zH{~DV7?h^e@ecAG({KAW`EJvOcs_SQ+$}8TON-Z}-?=T)0yLYhm;Vv2i+6DfYD{~R
+zlkBR{S(<DtBe@K}88(_i<()!x*({G0)9`S3a%jMfWLL>inyG#yi^yyJ56=YWB!}A(
+z>X_mF%e&O~wQG$Zs~kD29oKiT?PwRjk!xxwg*&r_Tp#>^O;=m6)BcsZo7BVm#Z>MD
+zdrQ;(r-%i1);8KOeW2D_fA3#L6G$0vU)8Se^|$6_K8-FXS7CRqEPN}!<d5(p#PR$-
+zJXz==hC#GlBt|+=KZjS)U0Mo>^5uKlsYiSj;I;8S`x{l_S|B&xhm%a}Oc939QXT0d
+z>QBoHq3jRh#C~Zz*G^W2v&IufgIvKd&QM+GXNr-NjXOm@sj2Q&Pmp(fDZVlOML({G
+z(39R{x)o10EauO1ZhTyiQ}_D*RV$Eou$DE^HjozV5Z)^G;g$<d))~#>2H}IavOZjW
+zrnOVfd&BW<Je3A%#pr=I*_Wirs*$|&i&{<HN?OpD^jkg+cV)BbRdPew;9BBX?Ah$u
+z?VZ7=$oItO+!gr_pCjKj)VGY4zc>B|?}&E(u(*{hKm<3y3G_RXs%1f3)f9J1UEsZ@
+zy`d?$j=M+uX!rD^s2(38tddUC3wRahfals&y&JwsYAb{N4VCu(POv}nXuF{+?!c9k
+z#+sUh^e}~*V&%HLo1Rv#s<HHhzYnRP9q?7MmGvG``>3z|UJvt|wZ3!%YoN~aEb(t~
+z4^&D~r$3cmXXm+I$cx(WhfEQc29`=<k@yqGak2aZsfuBpY?3CLJ_^yoCqrwgt-)ZL
+zXB`((Tk0n0e1^D0Y-L_#sUj?3nI1;|*3W6Gd!ReTx5bORC)^9^743;9+|$sL;?4G6
+zaTz^3l?3-w+Dl3xvR)Y<kxp5{xYhc7HH`k|zohqKJGr6o6m*-mBq#Z6_?3K)A7UzF
+zU2BLktdRTRZ-oP519+#p&lln%(nFlY&ZA~xvK&vIXqU9US`HnI7vOqaS*g0I74sOr
+z6IMz+NupN9dsA<VAELdi1)iYSRB!o`U|;)L*{m7a4KajU%{Q?$Fq{-#h&<N;_n>Fh
+zee5`C<d5^G`TOeAa4%yj&SH&xHveYgRWJE$?vwUs-gs_{K28i3Ug}d(Q(=NwkDp}{
+z<mra3#(2Jsf2^~yYl^ReBigZ58|$9p4<qqhxYnC)P&(oivI5m2RoO<Ro&Exi!fD1z
+zrf!zqmb9?emIa30;*YXj>TH~Ec)+*h7V@fh5bFZFRw>d#zwG(LyOSBkcvC~s&drp)
+zmKvrPT)46u%~T}4CB6|N2iG*cFkUon2<jR1OgyJNRk!%wvaU*7HNj_fpQS16TbjsK
+zB-6A9%3MJcK1f$gvRqbh`M)7M=+}A<*H$^EVNVA~oa?$?-G|&q>^EpjuD38bxWE$5
+zw&@mMgm6roL~H6F)gk&VJyC7s+3s%YY~pz2sio{8JdH7hiSt-{N#q*vw+z+fF~T_G
+zU1NJOkDSxryT5j&+edkilXY5ot&#7&bE`X5JArzMvBFSKPkK=P$&zN3!|%qQjwy;;
+z6uULr7?x{p!qpSDpsPv;PpUmuw`lG4kDdz7>uQRct4A49LaT*dvz7~D@~DtT;soxh
+zC&~WU9pO*cI;lSIWKVO?Au>(sCAZ{qwbm39&b6Aj$P~StQs_RTmsQTG8Vfdew5&8{
+z3TcMH7QZyh&_|?x$@5T?#Z<YKu$*qkX`JG#L2CPl)8n|i7;Z{2m*(E6$MIVJurjjv
+zsTWDDj6=n)Vh>l0y{i8%3vxMhCz>wZ=09=Ew28EtFoD!XFLWDUWaz0}(ogW6nFXHK
+zC+n+Fr{Kk5hvTG#gffPtVP&>g2>I%H1xwj^rA-OV5~b*+vA+0?rRT+8DED9a(8Me8
+zpAtNY$%%Y|R4O)hO8CD~)1(k_mvxvqRO}QsD5@X~2VFG25nUWlN+Y5+wOz{d6?Djb
+z{qa!V=Aya<_S~-u$GSQdMHg$iXY+<+)Oi2k!`_cgGOneE<*do>UzDC3Ya3W_KJQ9l
+z(&t}47;-wN@BLUOqjo`s+%|dhGY@9+g{1hDZIDZGzw%D<1Up73Rb2DQS3%n%8kQ~<
+z(K39k#Upp7x6~d|a`4-znx&>E9F0|D#+JH}q?AsKkBF_3RH4j`gllnkO7)0PA`XXd
+z2`e47BQ~Raa=FxUYZJ;uTH?2sc^7v!rgf?CxOv8zAwLJ72%T)~89X$suc@^;MzB+l
+zZ@q^(Txv(9qy3$KleUO`Rzvh}e5iP6Q9)s+!n3vxnR!`tKOg<{UFNaOo1ZRcRm@tO
+zXRw9kH_AAhu|20(uJQApcWd6--wgeD{L_J)klZ`YK8_czhqh$rW#yfgjd%E;sfUC{
+z+%Y1n2R-$Cqj3=578j^J-0AWx{%2tX4i$QENn+2C_omX;>%p_a?*?1L;w|U#1~Q3k
+z(|In#`q-Qo);NlU=Z9>KIu*Ag_FU|!I8(&4sB5wF%bbb(Dr$N3zYz<<Z$~@}A0P2u
+zbm^d!FqQutmKA*`?9b?(5s8s`QM)25hNXp_4$71BXt;9)GYUt2$JGJa%Yv?XlM0HJ
+zajcBko|`ZH==Jyx`9~Kyie`E(s4JiBO}CH8_t{?Ly!|x%-PI2tJ~d3=_F>z{)ST}>
+z9seAg6_KmjKDf%b9;p+lQ!Vn%FFaOwHzzDZ&3N_U?+;_rqq3bjwCJWb8z1nw3ab<h
+z&!3rD=d=82Q&ufs17mAm;(yku=aQbtf6K47e6&=K`YF6r?4szHn5g)TVP&i+w0h{3
+zh>VbaCSOq9@Wvq_aobAINs1`Dvy`>GF)=D}T++?N#R(}f<04l^CYN$XxnqyTwT$f=
+zaW1Tv^x5bM3N;g}7TVu3F6?m7$#`36FH=kLki5_ODrldfN<_7&cq?ZTw6@x7xu-VR
+zZgu^XRoVGl-o)Ie`I(;2N@9U4<6-Xo^ko^1GI9#`d%w*tU-+x@cG1rTow9r994S2M
+ztA~r!YR<b#dgg-kgq*?3DSJJ~g}kTvmkNgGdJ8Q@X^y$}AM(}}CcB>$BQ;!~?u+!T
+zbY&H-^R6Y!6xDmrlc}wiD$&VIBlB^(sRepv%X75KKc#tnhm{qiE^f#A<KCv7vLj+#
+zL?^W0_@i#(mqxyc{l)ssP}Ni_azyZz$d8dfg>#{Y<52Kn@p<sB$kOH+;yQNKFjRUI
+z-Zy4ZOtqN5Vmp^Q5&I$r#h;Cih&M&Iv);0HiH%4&Y^@x!%d|?45X%b{u?_t#bl0uk
+zJ<bmHb6T>mobE!4jqOZ0Y?gJJ^?2A6VWWH_^los9abJYTdMmuVwn3A9^VPn*!~`ul
+zyN#`_7N-?>7ASkzYMd7I6c2Yc@r)wJJ<DBviVkM&%6Rtf{-+B$Ufc2fuDL@#4f>Fh
+zvz{fonf<Wx*fG{?aqYEd`FgtV=1+6(c5WzclE1{>rLeNCiZa-{jn;Hr@lH~ioWn`d
+zQI_r+Su{HTl2a%?W#8?ez$Y5!TYp5Q)#~~W@O=0{JLDf#RKd5n;BSY4CQ7$_&Gpt=
+zJ<VXgY+gVg`Oe{HVu7wY^W2AhU4<H4xH&6gimVIk!be(%TH~V3R%*V$?iotU9;v*i
+zrnoBjqp^2n4eqG)UcVc?g5N<U_LU_kVqf%#$g4?tvF~F4O_HKgf@?=vqkX17&DCS8
+zL?lG-iI{G=A5|&#X8e%Ig`w4~pMyIX9^yyl?rf3P&;P*t$Tp(*wBM&p^<0vMswUAP
+z@#=JCrtgUG!qi7x=igG4YEQ_IDNb}GD0{gh+*I*B=8W0qmf>}yQVj3BowR-2CZ!(l
+zr)AYD>cYYn8M885e=3u;BlqQd`XM&w_YV_4|DImueU1FTd`-Qx-DkKmW-Q+{*`(G;
+z<D6O}Hc4&md1n93(;0T`TkePcZjSExYJt(yQ*+WbhH0ipI9;ejUr{&8(|yGkY&~p`
+z?N4ko^Ot9`;(7jVbR_*ZINkcIc@Fr*6LW;=u4#n49o^+4%zM~+^^tQV8LY>ODP*sx
+zFrPk%ABN8AM<rc+Z(UKkUBt?u@pO{+BC971kjt9C=l}K+VS-_AXisa8@Y9x)=F`Td
+zmg|w{q6)Pm^a;LVI%nQ1E{5-60zDXXD|CH`5;-feN$jbJ^x!?*N}BBd6(`FZga44+
+z!Bxdk!WL^{RK-}FR3Y(wR9ow4VW03Tq=jlb|IEwhx0v2}x08A*DOhDc=j)6vnLM~G
+z7i9=CA2+8Ow}!08lijz(it>=4<)-$$Oy-jF%06YTlFdE|bAsn`Iz1!I<_8tta+G%M
+zu#dNGE9Cu0=m9E9BaI>%?_>q@+|2z8tBz~x-R+sS8+^V$%=x2ZIeDrsvQI2}RJ__z
+zOG^y?J+yyt9ciF{t@fFVhv&a4^n~xCYmNQ7J;V0GchED+rK#JAiLc?i$5eHT?NV{a
+zoPL?vS!?WSuC4f{O@yzMbGU|Pk6xr4E~-&b;MnL|<zM3C-Da=qcvRFScWg0IS~y#~
+z)!g{JADl~Ub+mS*qS%PPr;b6xOq1nNmiF>k>2ql35LF%@)FtSk;dt;wZ$GSuk+4|q
+z2kU{-+3|l`OB<d_a}8o>gRs(M6&b`PhU_&KkaaYN|HnI2^oq}daze+4?}{CoP%Wx-
+z==+G|(6ff?@^Cg?56!M)qrwIATkEUfKc$l<)tDy_G-mM!MTaRTWM}Yip(MDMe{IoJ
+z=N{XCY6rLM`%2mGOH=C7M1C<gOBv=^(?#JOy2R$teOyw^*|=komdL6RbE9j-+04D7
+zdl{FBb+nH~ud=>Xi=-=BlIveQLFrBE2Ym=C72Y+dvcHA%XwEOi_i|SipDx~C<n*j^
+z3yxcQo_^W!icWV;Q)bY5dYt#IXO-u^?O(N~@2RUYm!P$`yItLUPJg0h0bk!zBe-n1
+z*R+irNFI`Qd_9Zqy#wFz(zKC|BKP3jvYzwBgYDxSCU|-aQWWjE{7(D_ZM5yPEnvZF
+zgtw-*1Knk7j>`#HX527qbMXM|{kuJJo=w^SrJHBC*K3a`Z0N8Q*YFKyhmE;G3Gy<z
+znKpoBt4F1=@a3<v|0O#p6sgC|d(3@x)pNAKlqD9P%Ie^lTiDsTOpcLK<p-fdf@+3P
+zIawSezmz%dvDn(oTTMZ^d|6X}Ymhk3^}+W+m~XM+_d${3UCTf6!QgY&0#o<kPVlwm
+zII6Af7x!Cwn!@l0F-_iJZfh(O_gVYPONDygMZN;xI)7CzgI*UlavRWm_f3)@^<tOE
+zD%W{m7f&PBpQFYKLTCR9$O<Hf%nW%Sof*|5<Rg6lIV_)(XBfMgTF}K@w(g_B=70Th
+z+CQk8>9OHCS}zYU^;7$jR?aTjskvf7<?N?KRwR7O*gNLG(8n>C%&m;egt_{+_=&Yb
+z?0~3R@^vC|n}kqlHoE1js&CRNN%3Sq$D0m^^^J~_Cis^6#@laaEOEYvn7KwLh{aqC
+z>TcelrIK;BhWc<N%=T?|Vctr;2lG1m<#fd!wXgl2d#JWruEq^hcd|m?FWNG_J8#m?
+zd6NBg$RCbSTN8I3cdX%tu}knq`66El50Kii&4vl&5%(OOQY*oeeOE-iJM^V)lfTF@
+z(S6M}%FzwgG*{x1Nqzea&u>gp?mOoysz>oVq>b`m<1b;of@WH($c;&+Z1U&&U5+uf
+zt_45ap87fp8$5B^a`lEXM!U@Bq7V3GXyagF>4k?GtMddW>&wVO1-ZVq9dH@cm;8#5
+zzhb&s%gc++x!hOg%hqUdr!gm_lJ%S+UAQBSV~x0YR7YFx9ZL`S_tM+0a>{=2;V5&x
+zpnbsw#yH$cJ*^beO@=<E5vH7=Ov4|B*;2GTU8ti?(=wF|!{?BH4K;B**HQULXebn*
+zDC0KkOv_yBW_Dez>Z@e;X^Vm}_cJXgALJ|WeMxI9YG=9n(s+3U8qE6fm-LrDbI}$1
+zH{KK2rUrWoxUOczy<odMOVvpEf%yPeMKq#md?srr9<;PGw=hjNo;PoU=aF}mN_&N+
+z;y-MzXSc_$&I1U?Rqq`AIjhMwC?@X}>pjCRLp^D*e>m3^jZqvV(!W6?&h_pZ+D}T1
+zqk{dOLhLJw8Y?ffmSn$XW3$AC5>d*tx9;wI4QAj^^8b*@VqM{{;Ek5+hD~90!sZ(9
+zlOTDWp{?;hcGySkIm%LRDYatZL{GLu%}USORlHgMTv(xCnsZQbbLS05KPA=G&ll|r
+zBl)bq!Do07n#NOHN^T&Xb$8UV)Z>;k!+g_HyiC-bw;j5BrroDMWGl@Z(Pe!wzZZF>
+z`^Gr_C4W=8E7|!LXgq5zrG_A0gRk5L(rNZEXhGz7l*u0vx1zUhzyGYi7XL_`MBkfI
+zLwAHn1%(HdF<eBo-8YqqwzJAS*F^tg)#DxE>FSFUH_AVV2GeM~*FQo@<bUSA6K0BL
+z-eY=Y@e7M-EK1N_w4vBrjF(n%L+KKAo0yHRaS8Ayp9pJBEmJJl0{r~C(2u%|159t|
+z3*&bExjs<*k^9>?L;i*fGVYYJ@m(pJZ>jcF8XDV%t>8yU^G&;id@-6d*NU(awW9m=
+zvz{KV!){)g<t-B8RN`IX+eF7JMP!cFSDk_ONMp<+x$cHSb4}9-<8Y}OKU!L1374J=
+zE@`>8PDtU08DhA@>RbOi?W(so=|;1CygpN_txr|&z;0PVDOPK<-?S-A6q@QoXkF86
+z{yDo%mur`hmE9*Z{5uIxOj<|v6h9TW!>Ljq?xWC5|C)W{dga~g?d;i1`s2<*bz^<`
+zleiK0FwB*EQ`L9L?R5U973h<2Yi)q<JWY4iahMA0+q&Q|(ujX<yw05`t5`p-f&XjY
+zGyGZ~!m0^tkd21x&;7TRU9PL1G^IOhPABPu<?qBR+*ZI?)YpI2_WM;Y_W$55!}GMh
+z!7YcHHU%BSmke*@gPey%q3z00elngd{KO}rHk7HmxQBQzzg)13r$x=MkUOD!^<MfD
+z@_;`mZIzaz?>GfFhj++<fPI*$KlPU-6X_woD?gB|5kgH)e3{PVOY;x3PMn4N#C?(u
+zU`EzpML5ET$x)JQ=zzzwm3(X3P-{zqNk28odxQOpRB0i8iOb+~c#w91>xXA?Khihi
+z5L!###ZSUlXd5vF^(Hm79qcrBjveMk7<L$X%Ejo6^hP>MtLiOWCbg9EQ04jAB#qmM
+zUywOMvbYrQ=Z~W6@XgG?@6^-$wb486Ael`kYQJgUP#HbpHw)wBsZwWN7F&sF(o_C3
+z-i^}L&UCe2Q+ut&h?~)Uv6{Y8KOoHGd+~SKVWn8FjeigX<0r_(wNQJhb@hRGiFDSG
+zB|gJF*;BHT6ro=9v2T$loI4~Gvi)Qk`;Jv(OMQ0tOy!>5o6h3b;sVGlN?bYGO|X#y
+zR*c#UQ%I)&jz63nVgtPCzW>y+<P;61bLetqHCf?p;s30h)WbC=>xSK2Gx2~_hj;Rg
+z_*wiO+*ldz7qlyCq&iq1tGTJloxtt+Qgn(|piNfy>vic7{w^vj%z_;9LeTIFe~$Ku
+z25WD$Z2c(vz^k+osmT8!E-*9~bHx4nGujVyRm=YmJ;k@g;b;-R9M!^Wxh$a__uT)7
+zHk$oOgK3(6j^!W+eu1sxOu@s|Vb|$aM)`2TiTm-d`OetHEu|A#mXIpC1*^DTn9C~A
+zm%5Q{!3APjK92@4Bt0ST*Aq`*<Is8TYwi?R7JbD<;{?d0?S*XP2s)TwAygFZ@HMz^
+z`O$bE+CV?!m;4Q(nYfM2pw;jxJdh|f9rb5rNH_^qYU(TWV94J6g3bw;+khLBt7M+0
+zu>`yZ_2xCy7DonhQ0NW&6SZQ$kcr$xej-=I9YaA}1=bvLXcle&KZolfz7!HrBifmp
+ziY$;DyT;w(&+)bJL&)*GWh1qxY%-1pq)A)Iayz&)d@IzE9YqW9Ru+qg(wi(-J4KG;
+z2!0<s>-TAy6tnNyKJcUOw0-J9?GamoiYa1e$U5?ZUenjpO7tPp>21hD+gJ$siG-1V
+zv`EsFcB2<a0g<T(y@T&{ulf37EH85^;BZ<1;-oKN!YFz~vfy1{A7o0>sLHB<bU{c*
+zGjI>Qg7t#zUN&jS{M3x^unY9Cwx3w&uVf?fvwFw@nRqvQ4%mkn{GKT|m)(Kv&S1cC
+z?1db7D|QZjjc21>>@prsCK5vGvmubde}{g@9O{bfI0CW*lt?U@Zerhqz3Njx#pof|
+znk&Nfc!3`RsGmlV(SM9u(j=OOTI1uaBH$qWq?MLOY>;Wc1gM1TEP-2rOL5ond#)+B
+zhheTcpUr)b&fq1uK042;;HH2P*$6sIV;2DDu!S3q>*5^z4Hp84m)B?@&O}Mvd2SRA
+zAVbceb->qQ)`d=|Gte4t6L$w!#J_PbITPggC@Y0dV>|i@uq^cv0}M<l^gCqa_W%y&
+zB%pIz;Lf-d)>$Fs@GpWrDx;eCD?p2Vg?6)9^acF^vWgo}H^37_!gu+zXg&D<6Wk1M
+zM-x$Z=A;AI6dDUipY4F@fTwXhleK|-;?JxN`VRL7<j6HZrj!K_?8GVnKBX$E%?7di
+zR3mliKF~SD6`-E(Kqm4&I*Y^bbhHgHO|t<3Fds6-|I*zwjozSRA%}C7u7#Zb9Cm=}
+z^c*0foPcH92>7sn0OQmPkV=vC7~M!u(qSwWP(FhIxwIAP5<r9f47jZofFpar#<Fpc
+zJr~ewK%I35tlS{rIRqU7t`4&SY#u!I)Q9|dK22h;X*a;7t%3V*fs+$}u$cz`d$Y@c
+zPFe?OH5W?+<k4cl9^C?bRyjbty@#t7fQa(|TCFYMxay!YfWJEhIJ>5R=o*5i0pe=}
+z;0jN{E>!{YL{$N~_K4jpK}Nn~%>ZN66{!3Gn(u{LK^A{7V8X`2zwsy;5N-_tGgSk6
+z%mozANT4$k&~hoLGaP3@uWo>bS^~(W?r<Ie{d>TO@8H-6uy{YCQD_n%WCGO2L(gQ?
+z5;F5Gp>IFnqBC681>9W~IJbm(+XBX}Hema{MUBA&D*%_(OHiZ%BxxnMstBzWQ4*lu
+zq5xSMz?jAZMlgV~i~wY3;1~|E7(hUpN{S4qM*|>h0@&6snCJkCGEf7*046wqV-6s1
+i131PnRRdJ&|15#~U&@#M0SsgS9}HlTk{^Il(f<N(Qg?a)
+
+literal 0
+HcmV?d00001
+
 diff --git a/crates/slot/assets/tick_cart.pcm b/crates/slot/assets/tick_cart.pcm
 new file mode 100644
 index 0000000000000000000000000000000000000000..8cd162afbd65aa479b47a89396ce2ab6b6643fc8
@@ -1400,8 +1881,136 @@ d9&7rs=ix~I>-e9Z9<&mU`=Ieb@Bcro{R=o$)8_yH
 literal 0
 HcmV?d00001
 
+diff --git a/crates/slot/assets/tick_deck.pcm b/crates/slot/assets/tick_deck.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d9c25ae52b838c6ca86fba34505df0764ac457d
+GIT binary patch
+literal 12000
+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
+XFDme&0xv4?q5>}}@S+0$O9lP~>o{^@
+
+literal 0
+HcmV?d00001
+
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..77a4837 100644
+index 1514809..fff0e8d 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
 @@ -8,8 +8,8 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
@@ -1431,10 +2040,35 @@ index 1514809..77a4837 100644
      fn switch_shelf(&mut self, by: i32) {
          let Some(to) = self.next_shelf(by) else {
              return;
-@@ -989,6 +998,12 @@ impl App {
+@@ -878,6 +887,19 @@ impl App {
+         self.utc_secs() + i64::from(self.state.utc_offset_min) * 60
+     }
+ 
++    pub fn keeps_time(&self) -> bool {
++        self.power.as_ref().is_none_or(Power::keeps_time)
++    }
++
++    /// Written down for the next boot, where the clock will not remember.
++    fn keep_time(&self) {
++        if let (Some(root), Some(power)) = (&self.root, &self.power) {
++            if !power.keeps_time() {
++                crate::kept_time::keep(root, power.now());
++            }
++        }
++    }
++
+     fn utc_secs(&self) -> i64 {
+         self.power.as_ref().map_or_else(system_secs, |p| p.now())
+     }
+@@ -989,6 +1011,17 @@ impl App {
              } else {
                  QuickValue::Hide
              }),
++            QuickRow::MusicTitle => Some(if self.state.show_music_title {
++                QuickValue::Show
++            } else {
++                QuickValue::Hide
++            }),
 +            QuickRow::ScrollSound => Some(match self.state.scroll_sound {
 +                ScrollSound::Clack => QuickValue::Clack,
 +                ScrollSound::Swoop => QuickValue::Swoop,
@@ -1444,10 +2078,14 @@ index 1514809..77a4837 100644
              QuickRow::WallpaperTint => Some(match self.state.wallpaper_tint {
                  WallpaperTint::Off => QuickValue::Off,
                  WallpaperTint::Low => QuickValue::Low,
-@@ -1155,6 +1170,10 @@ impl App {
+@@ -1155,6 +1188,14 @@ impl App {
          self.root().map(crate::wallpaper::list).unwrap_or_default()
      }
  
++    pub fn shows_music_title(&self) -> bool {
++        self.state.show_music_title
++    }
++
 +    pub fn scroll_sound(&self) -> ScrollSound {
 +        self.state.scroll_sound
 +    }
@@ -1455,7 +2093,17 @@ index 1514809..77a4837 100644
      pub fn wallpaper(&self) -> WallpaperPick {
          self.state.wallpaper.clone()
      }
-@@ -1720,6 +1739,61 @@ impl App {
+@@ -1269,6 +1310,9 @@ impl App {
+         if !self.framed_panel() {
+             hidden.push(QuickRow::GbaBezel);
+         }
++        if !self.keeps_time() {
++            hidden.push(QuickRow::DateTime);
++        }
+         if !self.left_stick {
+             hidden.push(QuickRow::LeftStick);
+         }
+@@ -1720,6 +1764,80 @@ impl App {
          )
      }
  
@@ -1493,6 +2141,25 @@ index 1514809..77a4837 100644
 +        self.slot_faces
 +    }
 +
++    /// Another shelf has come in front of this one, or gone: whatever was held
++    /// down was not meant for the one that sees it let go.
++    pub fn let_go(&mut self) {
++        self.shelf_mut().release_hold();
++        self.play_held = None;
++    }
++
++    pub fn draw_shelf_row(&self, out: &mut Vec<Draw>) {
++        let shake = self.shelf_shake();
++        self.shelf()
++            .draw_row(self.canvas(), None, shake, 0.0, 1.0, out);
++    }
++
++    pub fn draw_shelf_names(&self, alpha: f32, out: &mut Vec<Draw>) {
++        let (name, title) = (self.slot_name_alpha(), self.title_alpha());
++        draw_slot_name(self.canvas(), self.shelf_platform, name * alpha, out);
++        slot_ui::draw_slot_title(self.canvas(), self.shelf_title, title * alpha, out);
++    }
++
 +    pub fn draw_shelf_ground(&self, out: &mut Vec<Draw>) {
 +        self.draw_background(out);
 +    }
@@ -1517,7 +2184,21 @@ index 1514809..77a4837 100644
      pub fn input_context(&self) -> slot_input::Context {
          let overlaid = self.game_menu_open()
              || self.in_game_menu().is_some()
-@@ -2461,14 +2535,16 @@ impl App {
+@@ -2048,7 +2166,12 @@ impl App {
+         self.headphones = power.headphones();
+         self.hud.set_headphones(self.headphones);
+         let secs = power.now();
+-        if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
++        let asking = matches!(self.phase, Phase::SetClock { .. });
++        if !power.keeps_time() {
++            if asking {
++                self.start();
++            }
++        } else if asking || secs < CLOCK_FLOOR {
+             self.phase = clock_screen(secs, 0, false);
+         }
+         self.copy_card_log(&power);
+@@ -2461,14 +2584,16 @@ impl App {
                      self.open_core_picker()
                  }
                  _ if self.core_picker.is_some() => self.core_picker_input(action),
@@ -1540,18 +2221,20 @@ index 1514809..77a4837 100644
                  }
                  Action::QuickMenu => self.open_quick_menu(),
                  Action::GbaDown(Btn::A) => self.play_held = Some(now),
-@@ -2680,6 +2756,7 @@ impl App {
+@@ -2680,6 +2805,8 @@ impl App {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
++            | QuickRow::MusicTitle
 +            | QuickRow::ScrollSound
              | QuickRow::Wallpaper
              | QuickRow::WallpaperTint
              | QuickRow::Resume
-@@ -2851,6 +2928,11 @@ impl App {
+@@ -2851,6 +2978,12 @@ impl App {
              QuickRow::Rewind => s.rewind = !s.rewind,
              QuickRow::Theme => s.appearance = s.appearance.toggle(),
              QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
++            QuickRow::MusicTitle => s.show_music_title = !s.show_music_title,
 +            QuickRow::ScrollSound => {
 +                s.scroll_sound = s.scroll_sound.step(right);
 +                // Heard as it is picked.
@@ -1560,7 +2243,7 @@ index 1514809..77a4837 100644
              QuickRow::ScreenGeneral
              | QuickRow::Brightness
              | QuickRow::BlueLight
-@@ -3188,7 +3270,11 @@ impl App {
+@@ -3188,7 +3321,11 @@ impl App {
          let next = match &mut self.phase {
              Phase::Shelf => {
                  let shelf = &mut self.shelves[at].1;
@@ -1572,11 +2255,27 @@ index 1514809..77a4837 100644
                  shelf.update(dt);
                  None
              }
+@@ -5203,6 +5340,7 @@ impl App {
+ 
+     fn autosave(&mut self) {
+         self.autosave_at = self.now() + AUTOSAVE_MS;
++        self.keep_time();
+         self.settle_saves();
+         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
+         else {
+@@ -5240,6 +5378,7 @@ impl App {
+     }
+ 
+     pub fn flush_resume(&mut self) {
++        self.keep_time();
+         self.settle_saves();
+         self.autosave_at = self.now() + AUTOSAVE_MS;
+         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
 diff --git a/crates/slot/src/audio/sfx.rs b/crates/slot/src/audio/sfx.rs
-index daf0f38..3113a5a 100644
+index daf0f38..ee9256e 100644
 --- a/crates/slot/src/audio/sfx.rs
 +++ b/crates/slot/src/audio/sfx.rs
-@@ -1,11 +1,22 @@
+@@ -1,11 +1,27 @@
 +use slot_store::ScrollSound;
 +
  const INSERT: &[u8] = include_bytes!("../../assets/insert.pcm");
@@ -1587,6 +2286,9 @@ index daf0f38..3113a5a 100644
 +const SWOOP_CASE: &[u8] = include_bytes!("../../assets/swoop_case.pcm");
 +const TICK_CART: &[u8] = include_bytes!("../../assets/tick_cart.pcm");
 +const TICK_CASE: &[u8] = include_bytes!("../../assets/tick_case.pcm");
++const CLACK_DECK: &[u8] = include_bytes!("../../assets/clack_deck.pcm");
++const SWOOP_DECK: &[u8] = include_bytes!("../../assets/swoop_deck.pcm");
++const TICK_DECK: &[u8] = include_bytes!("../../assets/tick_deck.pcm");
  const ASSET_HZ: f32 = 48_000.0;
  
  #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1596,14 +2298,16 @@ index daf0f38..3113a5a 100644
 +    /// The game shelf moving on, and the CD shelf.
 +    Cart(ScrollSound),
 +    Case(ScrollSound),
++    /// From one of those shelves to the other.
++    Deck(ScrollSound),
  }
  
  impl Sfx {
-@@ -13,22 +24,30 @@ impl Sfx {
+@@ -13,22 +29,35 @@ impl Sfx {
          match self {
              Sfx::Insert => 0.097,
              Sfx::Eject => 0.021,
-+            Sfx::Cart(_) | Sfx::Case(_) => 0.0,
++            Sfx::Cart(_) | Sfx::Case(_) | Sfx::Deck(_) => 0.0,
          }
      }
  
@@ -1621,7 +2325,12 @@ index daf0f38..3113a5a 100644
 +            Sfx::Case(ScrollSound::Swoop) => SWOOP_CASE,
 +            Sfx::Cart(ScrollSound::Tick) => TICK_CART,
 +            Sfx::Case(ScrollSound::Tick) => TICK_CASE,
-+            Sfx::Cart(ScrollSound::Off) | Sfx::Case(ScrollSound::Off) => &[],
++            Sfx::Deck(ScrollSound::Clack) => CLACK_DECK,
++            Sfx::Deck(ScrollSound::Swoop) => SWOOP_DECK,
++            Sfx::Deck(ScrollSound::Tick) => TICK_DECK,
++            Sfx::Cart(ScrollSound::Off)
++            | Sfx::Case(ScrollSound::Off)
++            | Sfx::Deck(ScrollSound::Off) => &[],
 +        }
 +    }
 +
@@ -1639,15 +2348,29 @@ index daf0f38..3113a5a 100644
          for v in resampled(pcm, sample_rate) {
              let s = v.clamp(-32768.0, 32767.0) as i16;
 diff --git a/crates/slot/src/frontend.rs b/crates/slot/src/frontend.rs
-index a96f949..3599ff5 100644
+index a96f949..ec83142 100644
 --- a/crates/slot/src/frontend.rs
 +++ b/crates/slot/src/frontend.rs
-@@ -650,7 +650,13 @@ impl Frontend {
+@@ -166,8 +166,12 @@ impl Frontend {
+         Self::boot_with(platform, crate::audio::opened_sink())
+     }
+ 
+-    pub fn boot_with(platform: Box<dyn Platform>, sink: Box<dyn crate::audio::AudioSink>) -> Self {
++    pub fn boot_with(
++        mut platform: Box<dyn Platform>,
++        sink: Box<dyn crate::audio::AudioSink>,
++    ) -> Self {
+         let now = Instant::now();
++        crate::kept_time::restore(&mut *platform);
+         let cart_faces = CartFaces::spawn(platform.root().to_path_buf());
+         let mut session = Session::boot_with(platform.root().to_path_buf(), sink);
+         crate::boot_time::mark("session");
+@@ -650,7 +654,13 @@ impl Frontend {
              &mut self.switcher,
          );
          self.draws.clear();
 -        self.session.app().draw(&mut self.draws);
-+        let shown = self.session.music_shown();
++        let shown = self.session.music_drawn();
 +        let (app, music) = self.session.parts();
 +        music.sync(compositor);
 +        match shown {
@@ -1657,7 +2380,7 @@ index a96f949..3599ff5 100644
          compositor.draw_list(&self.draws);
      }
  
-@@ -752,6 +758,10 @@ impl Frontend {
+@@ -752,6 +762,10 @@ impl Frontend {
          self.session.app()
      }
  
@@ -1668,11 +2391,66 @@ index a96f949..3599ff5 100644
      pub fn set_left_stick(&mut self, present: bool) {
          self.session.app_mut().set_left_stick(present);
      }
+@@ -1021,7 +1035,7 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
+         }
+     }
+     let shown = hhmm(app.wall_secs());
+-    if shown != clocks.shown {
++    if app.keeps_time() && shown != clocks.shown {
+         let face = word_ink(&shown, clocks.ink);
+         clocks.shown = shown;
+         let w = face.w;
+diff --git a/crates/slot/src/kept_time.rs b/crates/slot/src/kept_time.rs
+new file mode 100644
+index 0000000..ac40a8d
+--- /dev/null
++++ b/crates/slot/src/kept_time.rs
+@@ -0,0 +1,32 @@
++//! The time, for a handheld that forgets it. Nobody is asked for it; each boot
++//! carries on from the last time the one before it wrote down, so a save state
++//! or a game with a clock in it never sees time go backwards.
++
++use std::path::{Path, PathBuf};
++
++use slot_power::Platform;
++use slot_store::atomic_write;
++
++fn file(root: &Path) -> PathBuf {
++    root.join("Config").join("clock")
++}
++
++/// Before anything reads the clock, a core most of all.
++pub fn restore(platform: &mut dyn Platform) {
++    if platform.keeps_time() {
++        return;
++    }
++    let kept = std::fs::read_to_string(file(platform.root())).ok();
++    let kept = kept.and_then(|s| s.trim().parse::<i64>().ok());
++    if let Some(secs) = kept.filter(|secs| *secs > platform.now()) {
++        platform.set_clock(secs);
++    }
++}
++
++pub fn keep(root: &Path, secs: i64) {
++    let file = file(root);
++    let _ = std::fs::create_dir_all(root.join("Config"));
++    if let Err(e) = atomic_write(&file, format!("{secs}\n").as_bytes()) {
++        eprintln!("slot: {}: {e}", file.display());
++    }
++}
 diff --git a/crates/slot/src/lib.rs b/crates/slot/src/lib.rs
-index 82029ca..5d8b472 100644
+index 82029ca..5b5ee7b 100644
 --- a/crates/slot/src/lib.rs
 +++ b/crates/slot/src/lib.rs
-@@ -38,6 +38,7 @@ pub mod link_radio;
+@@ -29,6 +29,7 @@ pub mod face_builder;
+ pub mod frames;
+ pub mod frontend;
+ pub mod input;
++pub mod kept_time;
+ pub mod label_cache;
+ pub mod latency;
+ pub mod link_art_builder;
+@@ -38,6 +39,7 @@ pub mod link_radio;
  pub mod link_screen;
  pub mod link_start;
  pub mod link_state;
@@ -2831,10 +3609,10 @@ index 0000000..1728bcb
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..712fba3
+index 0000000..3bf3089
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1054 @@
+@@ -0,0 +1,1204 @@
 +//! The CD shelf: a second shelf beside the games, and the player its discs go
 +//! into. It gets its cases ready as soon as there is no game to be in the way
 +//! of, and gives everything back when one starts.
@@ -2891,8 +3669,14 @@ index 0000000..712fba3
 +const SPIN_UP_S: f32 = 0.8;
 +
 +const SEEK_MS: u32 = 10_000;
-+/// Left goes back a song this early in one, and to its start after that.
-+const RESTART_MS: u32 = 3_000;
++/// A song picked out and not played is let go of after this.
++const BROWSE_S: f32 = 8.0;
++/// Between songs with a direction held, and once it has been held a while.
++const BROWSE_MS: [Millis; 2] = [100, 40];
++const BROWSE_FAST: usize = 6;
++
++/// From one shelf to the other. Far enough that they are never both in the way.
++const DECK: f32 = 340.0;
 +
 +/// The parts of the ring texture with anything in them, in 56ths of it so each
 +/// lands on whole pixels: across the top, across the bottom, down the right and
@@ -2964,7 +3748,16 @@ index 0000000..712fba3
 +    index: usize,
 +    scroll: f32,
 +    vel: f32,
-+    held: Option<(i32, Millis, usize)>,
++    /// The direction held down, when it next counts and how often it has.
++    held: Option<(Btn, Millis, usize)>,
++    /// The song picked out in the player and for how long, when it is not just
++    /// the one playing.
++    pick: Option<(usize, f32)>,
++    /// Up and down between the shelves, without end: the games are at the even
++    /// numbers and the CDs at the odd.
++    deck: f32,
++    deck_vel: f32,
++    deck_to: i32,
 +    loaded: Option<Loaded>,
 +    turn: f32,
 +    spin: f32,
@@ -2998,6 +3791,16 @@ index 0000000..712fba3
 +
 +    pub fn shown(&self) -> bool {
 +        self.view != View::Closed
++    }
++
++    /// Shown, or still sliding away.
++    pub fn drawn(&self) -> bool {
++        self.shown() || self.deck != self.deck_to as f32
++    }
++
++    /// The song picked out in the player.
++    pub fn picked(&self) -> Option<usize> {
++        self.pick.map(|(i, _)| i)
 +    }
 +
 +    pub fn playing(&self) -> bool {
@@ -3052,6 +3855,7 @@ index 0000000..712fba3
 +    /// Returns once the music threads are gone.
 +    pub fn release(&mut self) {
 +        self.free = 0.0;
++        (self.deck, self.deck_vel, self.deck_to) = (0.0, 0.0, 0);
 +        if self.worker.is_none() && self.loaded.is_none() && self.hints.is_empty() {
 +            return;
 +        }
@@ -3079,9 +3883,7 @@ index 0000000..712fba3
 +        let btn = match action {
 +            Action::GbaDown(btn) => btn,
 +            Action::GbaUp(btn) => {
-+                let by = if btn == Btn::Left { -1 } else { 1 };
-+                let let_go = matches!(btn, Btn::Left | Btn::Right);
-+                if let_go && self.held.is_some_and(|(held, _, _)| held == by) {
++                if self.held.is_some_and(|(held, _, _)| held == btn) {
 +                    self.held = None;
 +                }
 +                // The game shelf may be waiting on a release too.
@@ -3094,17 +3896,34 @@ index 0000000..712fba3
 +            _ => return false,
 +        };
 +        match (self.view, btn) {
-+            (View::Closed, Btn::X) => self.open(),
++            // On the game shelf too, where slot has these jump by letter.
++            (View::Closed | View::Shelf, Btn::Up) => self.swap(-1),
++            (View::Closed | View::Shelf, Btn::Down) => self.swap(1),
 +            (View::Closed, _) => return false,
-+            (View::Shelf, Btn::Left) => self.hold(-1, now),
-+            (View::Shelf, Btn::Right) => self.hold(1, now),
++            (View::Shelf | View::Playing(_), Btn::Left | Btn::Right)
++            | (View::Playing(_), Btn::Up | Btn::Down) => {
++                self.go(btn, true);
++                self.held = Some((btn, now + REPEAT_DELAY_MS, 0));
++            }
 +            (View::Shelf, Btn::A) => self.insert(ring),
-+            (View::Shelf, Btn::X | Btn::B) | (View::Playing(_), Btn::X) => self.close(),
-+            (View::Playing(_), Btn::B) => self.view = View::Shelf,
++            (View::Playing(_), Btn::B) => {
++                self.view = View::Shelf;
++                self.held = None;
++                self.pick = None;
++            }
 +            (View::Playing(_), btn) => self.control(btn),
 +            _ => {}
 +        }
 +        true
++    }
++
++    fn swap(&mut self, by: i32) {
++        self.deck_to += by;
++        self.sfx = Some(Sfx::Deck(self.sound));
++        match self.view {
++            View::Closed => self.open(),
++            _ => self.close(),
++        }
 +    }
 +
 +    fn open(&mut self) {
@@ -3127,9 +3946,35 @@ index 0000000..712fba3
 +        self.held = None;
 +    }
 +
-+    fn hold(&mut self, by: i32, now: Millis) {
-+        self.step(by);
-+        self.held = Some((by, now + REPEAT_DELAY_MS, 0));
++    /// `pressed`, rather than held down since.
++    fn go(&mut self, btn: Btn, pressed: bool) {
++        let by = match btn {
++            Btn::Left | Btn::Up => -1,
++            _ => 1,
++        };
++        match self.view {
++            View::Shelf => self.step(by),
++            View::Playing(_) => self.browse(by, pressed),
++            _ => {}
++        }
++    }
++
++    /// On to the next song in the list, leaving the one playing alone.
++    fn browse(&mut self, by: i32, pressed: bool) {
++        let Some(l) = &self.loaded else {
++            return;
++        };
++        let (n, track) = (l.detail.tracks.len() as i32, l.player.track());
++        if n == 0 {
++            return;
++        }
++        let to = self.pick.map_or(track, |(i, _)| i) as i32 + by;
++        // A press goes round the end; a held button stops there.
++        let to = match pressed {
++            true => to.rem_euclid(n),
++            false => to.clamp(0, n - 1),
++        } as usize;
++        self.pick = (to != track).then_some((to, 0.0));
 +    }
 +
 +    fn step(&mut self, by: i32) {
@@ -3170,6 +4015,7 @@ index 0000000..712fba3
 +        self.turn = 0.0;
 +        self.spin = 0.0;
 +        self.held = None;
++        self.pick = None;
 +        self.view = View::Inserting(0.0);
 +    }
 +
@@ -3184,6 +4030,7 @@ index 0000000..712fba3
 +        self.index = l.index;
 +        self.scroll = l.index as f32;
 +        self.vel = 0.0;
++        self.pick = None;
 +        self.held = None;
 +        self.sfx = Some(Sfx::Eject);
 +        self.view = View::Ejecting(0.0);
@@ -3196,10 +4043,13 @@ index 0000000..712fba3
 +        let (track, ms) = (l.player.track(), l.player.ms());
 +        let last = l.detail.tracks.len().saturating_sub(1);
 +        match btn {
-+            Btn::A => l.player.pause(!l.player.paused()),
-+            Btn::Left if ms > RESTART_MS => l.player.seek(track, 0),
-+            Btn::Left => l.player.seek(track.saturating_sub(1), 0),
-+            Btn::Right if track < last => l.player.seek(track + 1, 0),
++            Btn::A => match self.pick.take() {
++                Some((to, _)) if to != track => {
++                    l.player.seek(to, 0);
++                    l.player.pause(false);
++                }
++                _ => l.player.pause(!l.player.paused()),
++            },
 +            Btn::L1 => l.player.seek(track, ms.saturating_sub(SEEK_MS)),
 +            Btn::R1 => {
 +                let end = l.detail.tracks.get(track).and_then(|t| t.secs);
@@ -3220,12 +4070,29 @@ index 0000000..712fba3
 +            self.start();
 +        }
 +        self.receive();
-+        if let Some((by, due, fired)) = self.held {
++        if let Some((btn, due, fired)) = self.held {
 +            if now >= due {
-+                self.step(by);
-+                self.held = Some((by, now + repeat_gap(fired), fired + 1));
++                self.go(btn, false);
++                let gap = match self.view {
++                    View::Playing(_) => BROWSE_MS[usize::from(fired >= BROWSE_FAST)],
++                    _ => repeat_gap(fired),
++                };
++                self.held = Some((btn, now + gap, fired + 1));
 +            }
 +        }
++        self.pick = self.pick.map(|(i, t)| match self.held {
++            Some(_) => (i, 0.0),
++            None => (i, t + dt),
++        });
++        self.pick = self.pick.filter(|(_, t)| *t < BROWSE_S);
++
++        let off = self.deck - self.deck_to as f32;
++        self.deck_vel += (-2.0 * OMEGA * self.deck_vel - OMEGA * OMEGA * off) * dt;
++        self.deck += self.deck_vel * dt;
++        if (self.deck - self.deck_to as f32).abs() < 0.002 && self.deck_vel.abs() < 0.05 {
++            (self.deck, self.deck_vel) = (self.deck_to as f32, 0.0);
++        }
++
 +        let accel = -2.0 * OMEGA * self.vel - OMEGA * OMEGA * (self.scroll - self.target());
 +        self.vel += accel * dt;
 +        self.scroll += self.vel * dt;
@@ -3358,7 +4225,7 @@ index 0000000..712fba3
 +        for tex in self.shed.drain(..) {
 +            c.free_texture(tex);
 +        }
-+        if !self.shown() {
++        if !self.drawn() {
 +            self.words.end_frame(c);
 +        }
 +    }
@@ -3378,8 +4245,7 @@ index 0000000..712fba3
 +            View::Ejecting(t) => {
 +                self.draw_shelf(app, c, Some(1.0 - ease(t / EJECT_S)), out);
 +            }
-+            View::Shelf => self.draw_shelf(app, c, None, out),
-+            View::Closed => {}
++            View::Shelf | View::Closed => self.draw_shelf(app, c, None, out),
 +        }
 +        app.draw_hud(out);
 +        self.words.end_frame(c);
@@ -3416,23 +4282,33 @@ index 0000000..712fba3
 +        let ink = app.status_ink();
 +        app.draw_shelf_ground(out);
 +
-+        let heading = match travel {
-+            Some(_) => "Music".to_string(),
-+            None => self.heading(),
-+        };
-+        self.centred(c, &heading, 19, ink, canvas, 13.0, out);
-+
-+        match &self.discs {
-+            None => self.centred(c, "Looking for CDs", 19, ink, canvas, 210.0 + dy, out),
-+            Some(d) if d.is_empty() => {
-+                self.centred(c, "No CDs yet", 28, ink, canvas, 176.0 + dy, out);
-+                let how = "Give each album its own folder inside Music on the card.";
-+                self.centred(c, how, 17, ink, canvas, 218.0 + dy, out);
++        // The shelf here and, on the way from one to the other, the one after.
++        let first = self.deck.floor();
++        let mut games = 0.0;
++        for at in [first, first + 1.0] {
++            let off = at - self.deck;
++            let alpha = ((1.0 - off.abs()) * 1.5).clamp(0.0, 1.0);
++            if alpha == 0.0 {
++                continue;
 +            }
-+            Some(discs) => {
-+                let caption = self.title(self.index, &discs[self.index]);
-+                self.draw_cases(canvas, dy, out);
-+                self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
++            let mut row = Vec::new();
++            if at.rem_euclid(2.0) == 0.0 {
++                games = alpha;
++                app.draw_shelf_row(&mut row);
++            } else {
++                self.draw_discs(c, canvas, dy, ink, &mut row);
++            }
++            let from = out.len();
++            out.append(&mut row);
++            shift(&mut out[from..], (off * DECK).round(), alpha);
++            if at.rem_euclid(2.0) == 1.0 && app.shows_music_title() {
++                let heading = match travel {
++                    Some(_) => "Music".to_string(),
++                    None => self.heading(),
++                };
++                let from = out.len();
++                self.centred(c, &heading, 19, ink, canvas, 13.0, out);
++                shift(&mut out[from..], 0.0, alpha);
 +            }
 +        }
 +
@@ -3458,7 +4334,33 @@ index 0000000..712fba3
 +        } else {
 +            slot_ui::draw_empty_slot(canvas, slot, out);
 +        }
++        if games > 0.0 {
++            app.draw_shelf_names(games, out);
++        }
 +        app.draw_shelf_footer(out);
++    }
++
++    fn draw_discs(
++        &mut self,
++        c: &mut Compositor,
++        canvas: Canvas,
++        dy: f32,
++        ink: [u8; 3],
++        out: &mut Vec<Draw>,
++    ) {
++        match &self.discs {
++            None => self.centred(c, "Looking for CDs", 19, ink, canvas, 210.0 + dy, out),
++            Some(d) if d.is_empty() => {
++                self.centred(c, "No CDs yet", 28, ink, canvas, 176.0 + dy, out);
++                let how = "Give each album its own folder inside Music on the card.";
++                self.centred(c, how, 17, ink, canvas, 218.0 + dy, out);
++            }
++            Some(discs) => {
++                let caption = self.title(self.index, &discs[self.index]);
++                self.draw_cases(canvas, dy, out);
++                self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
++            }
++        }
 +    }
 +
 +    fn draw_cases(&self, canvas: Canvas, dy: f32, out: &mut Vec<Draw>) {
@@ -3564,15 +4466,22 @@ index 0000000..712fba3
 +        }
 +
 +        let rows = ((bar_y - ROWS_Y - 8.0) / ROW_H) as usize;
-+        let from = track
++        let picked = self.pick.map_or(track, |(i, _)| i);
++        let from = picked
 +            .saturating_sub(rows / 2)
 +            .min(tracks.len().saturating_sub(rows));
 +        for (row, (i, t)) in tracks.iter().enumerate().skip(from).take(rows).enumerate() {
 +            let y = ROWS_Y + row as f32 * ROW_H;
-+            let here = i == track;
-+            let ink = if here { l.ground } else { SOFT };
++            let here = i == picked;
++            let ink = match here {
++                true => l.ground,
++                false if i == track => WHITE,
++                false => SOFT,
++            };
 +            if here {
 +                out.push(rect(x - 8.0, y, room + 16.0, ROW_H, WHITE, 1.0));
++            } else if i == track {
++                out.push(rect(x - 8.0, y + 4.0, 3.0, ROW_H - 8.0, WHITE, 1.0));
 +            }
 +            let text = format!("{}  {}", i + 1, t.title);
 +            if let Some(line) = self.words.line(c, &text, 16, ink, Some(room)) {
@@ -3605,8 +4514,8 @@ index 0000000..712fba3
 +            1.0,
 +        ));
 +
-+        // Pause and Play share the first place.
-+        let first = usize::from(l.player.paused());
++        // Pause and Play share the first place, and A plays a song picked out.
++        let first = usize::from(l.player.paused() || picked != track);
 +        let shown = self.hints.iter().enumerate();
 +        let shown: Vec<_> = shown.filter(|(i, _)| *i != 1 - first).collect();
 +        let wide: f32 = shown.iter().map(|(_, (_, w))| w).sum();
@@ -3626,7 +4535,7 @@ index 0000000..712fba3
 +        let faces: [UndoFace; 6] = [
 +            hint_face("A", "Pause"),
 +            hint_face("A", "Play"),
-+            arrows_hint_face("Skip"),
++            arrows_hint_face("Browse"),
 +            hint_face("L R", "Seek"),
 +            hint_face("B", "Shelf"),
 +            hint_face("MENU", "Eject"),
@@ -3677,6 +4586,25 @@ index 0000000..712fba3
 +            self.said = true;
 +            let ms = secs * 1000.0 / self.frames as f32;
 +            eprintln!("slot: music: {ms:.1} ms a frame with the disc turning");
++        }
++    }
++}
++
++/// Moves what was drawn down by `dy`, and fades it.
++fn shift(row: &mut [Draw], dy: f32, by: f32) {
++    for d in row {
++        match d {
++            Draw::Rect { y, colour, .. } => {
++                *y += dy;
++                colour[3] *= by;
++            }
++            Draw::Tex { y, alpha, .. }
++            | Draw::Part { y, alpha, .. }
++            | Draw::Turned { y, alpha, .. } => {
++                *y += dy;
++                *alpha *= by;
++            }
++            Draw::Game | Draw::Shot { .. } => {}
 +        }
 +    }
 +}
@@ -4544,7 +5472,7 @@ index 0000000..f2c27df
 +    }
 +}
 diff --git a/crates/slot/src/session.rs b/crates/slot/src/session.rs
-index 03e192f..e4350ba 100644
+index 03e192f..9a16969 100644
 --- a/crates/slot/src/session.rs
 +++ b/crates/slot/src/session.rs
 @@ -16,6 +16,7 @@ use crate::core::{open_core, Opened};
@@ -4581,7 +5509,7 @@ index 03e192f..e4350ba 100644
          crate::audio::volume::apply(&mut samples, self.app.output_volume());
          ring.mix(&samples);
      }
-@@ -108,6 +114,23 @@ impl Session {
+@@ -108,6 +114,28 @@ impl Session {
          self.emu.as_ref().map(EmuHandle::rumble)
      }
  
@@ -4602,10 +5530,15 @@ index 03e192f..e4350ba 100644
 +        self.music.shown() && self.app.bare_shelf()
 +    }
 +
++    /// On screen, if only on its way off it.
++    pub fn music_drawn(&self) -> bool {
++        self.music.drawn() && self.app.bare_shelf()
++    }
++
      pub fn app(&self) -> &App {
          &self.app
      }
-@@ -173,7 +196,11 @@ impl Session {
+@@ -173,7 +201,11 @@ impl Session {
      pub fn feed(&mut self, events: impl IntoIterator<Item = RawEvent>, now: Millis) {
          let mut actions = Vec::new();
          let latched = self.gestures.ff_latched();
@@ -4618,20 +5551,25 @@ index 03e192f..e4350ba 100644
          let mut entries = self.app.binding_table().entries();
          if self.app.repair_offered() {
              let chord = Chord {
-@@ -250,6 +277,12 @@ impl Session {
+@@ -250,6 +282,17 @@ impl Session {
          if trace() {
              eprintln!("slot: {action:?} in {:?}", self.app.phase());
          }
 +        if self.app.bare_shelf() {
 +            let ring = self.sink.ring();
-+            if self.music.handle(action, self.app.now(), &ring) {
++            let shown = self.music.shown();
++            let taken = self.music.handle(action, self.app.now(), &ring);
++            if self.music.shown() != shown {
++                self.app.let_go();
++            }
++            if taken {
 +                return;
 +            }
 +        }
          let menu_open = self.app.in_game_menu().is_some();
          match action {
              Action::RewindStart if !menu_open => self.rewinding = true,
-@@ -328,6 +361,7 @@ impl Session {
+@@ -328,6 +371,7 @@ impl Session {
                  self.app.peer_lost();
              }
          }
@@ -4639,7 +5577,7 @@ index 03e192f..e4350ba 100644
          if let Some(sfx) = self.app.take_sfx() {
              self.play_sfx(sfx);
          }
-@@ -352,6 +386,26 @@ impl Session {
+@@ -352,6 +396,26 @@ impl Session {
          self.prefetch.browse(self.app.browsed_rom(), now);
      }
  
@@ -4666,12 +5604,92 @@ index 03e192f..e4350ba 100644
      fn sync_rumble(&mut self) {
          let asked = match &self.emu {
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
+diff --git a/crates/slot/tests/kept_time.rs b/crates/slot/tests/kept_time.rs
+new file mode 100644
+index 0000000..a036cff
+--- /dev/null
++++ b/crates/slot/tests/kept_time.rs
+@@ -0,0 +1,74 @@
++//! A handheld whose clock starts over with every power off, as the Miyoo's does.
++
++mod common;
++
++use common::{clocked, tmp_root_with_carts};
++use slot::app::{App, Phase};
++use slot::frontend::Frontend;
++use slot_power::{Power, SimPlatform};
++use slot_ui::QuickRow;
++
++const YEAR_2000: i64 = 946_684_800;
++const LATER: i64 = 1_790_000_000;
++
++fn boot(root: &std::path::Path) -> Frontend {
++    let platform = SimPlatform::at(root.to_path_buf())
++        .stopped_at(YEAR_2000)
++        .forgetting_time();
++    Frontend::boot_with(
++        Box::new(platform),
++        Box::new(slot::audio::StubSink::new()),
++    )
++}
++
++#[test]
++fn nobody_is_asked_the_time_or_shown_it() {
++    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
++    for first in [true, false] {
++        if !first {
++            clocked(d.path());
++        }
++        let f = boot(d.path());
++        assert!(matches!(f.app().phase(), Phase::Shelf), "{first}");
++        assert!(!f.app().keeps_time());
++        assert!(f.app().hidden_rows().contains(&QuickRow::DateTime));
++    }
++}
++
++#[test]
++fn time_carries_on_from_the_last_boot_and_never_goes_back() {
++    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
++    clocked(d.path());
++    let kept = d.path().join("Config/clock");
++    let mut f = boot(d.path());
++    assert_eq!(f.app().wall_secs(), YEAR_2000);
++    f.flush_resume();
++    let read = || std::fs::read_to_string(&kept).expect("kept");
++    assert_eq!(read(), format!("{YEAR_2000}\n"));
++
++    std::fs::write(&kept, format!("{LATER}\n")).expect("write");
++    let mut f = boot(d.path());
++    assert_eq!(f.app().wall_secs(), LATER);
++    f.flush_resume();
++    assert_eq!(read(), format!("{LATER}\n"));
++
++    for bad in ["", "soon", "12", "-5"] {
++        std::fs::write(&kept, bad).expect("write");
++        assert_eq!(boot(d.path()).app().wall_secs(), YEAR_2000, "{bad:?}");
++    }
++}
++
++#[test]
++fn one_that_keeps_time_is_left_alone() {
++    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
++    clocked(d.path());
++    let mut app = App::boot(d.path());
++    let platform = SimPlatform::at(d.path().to_path_buf()).stopped_at(LATER);
++    app.set_power(Power::new(
++        Box::new(platform),
++        std::time::Duration::from_secs(180),
++    ));
++    assert!(!app.hidden_rows().contains(&QuickRow::DateTime));
++    app.flush_resume();
++    assert!(!d.path().join("Config/clock").exists());
++}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..08cfa8c
+index 0000000..9f2659e
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,811 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -4859,10 +5877,22 @@ index 0000000..08cfa8c
 +        panic!("{title} is not in {:?}", self.f.music().titles());
 +    }
 +
++    /// To the other shelf, and until it has come to rest.
++    fn deck(&mut self, b: Btn) {
++        self.press(b);
++        self.run(0.8);
++    }
++
++    /// Picks out the song one over and plays it.
++    fn choose(&mut self, b: Btn) {
++        self.press(b);
++        self.press(Btn::A);
++    }
++
 +    /// On to the named disc and its player.
 +    fn play(&mut self, title: &str) {
 +        if self.view() == View::Closed {
-+            self.press(Btn::X);
++            self.deck(Btn::Down);
 +        }
 +        self.find(title);
 +        self.press(Btn::A);
@@ -4922,7 +5952,7 @@ index 0000000..08cfa8c
 +    let _one = lock();
 +    let Some(mut r) = rig(true) else { return };
 +    r.shot("00 games");
-+    r.press(Btn::X);
++    r.deck(Btn::Down);
 +    r.settle();
 +    assert_eq!(r.view(), View::Shelf);
 +    r.shot("01 shelf");
@@ -4931,10 +5961,10 @@ index 0000000..08cfa8c
 +    r.run(5.0 * DT);
 +    r.shot("02 shelf moving");
 +    r.press(Btn::Left);
-+    r.press(Btn::X);
-+    assert_eq!(r.view(), View::Closed, "X goes back to the games");
++    r.deck(Btn::Up);
++    assert_eq!(r.view(), View::Closed, "back to the games");
 +
-+    r.press(Btn::X);
++    r.deck(Btn::Down);
 +    r.find("Three Tones");
 +    r.shot("03 before insert");
 +    r.press(Btn::A);
@@ -4967,13 +5997,13 @@ index 0000000..08cfa8c
 +    assert_eq!(r.track(), 1);
 +    assert!(near(r.pitch(0.5), 440.0), "song 2 at {} Hz", r.pitch(0.5));
 +
-+    r.press(Btn::Right);
++    r.choose(Btn::Right);
 +    r.run(1.0);
-+    assert_eq!(r.track(), 2, "right is the next song");
++    assert_eq!(r.track(), 2, "the next song");
 +    assert!(near(r.pitch(0.5), 550.0), "song 3 at {} Hz", r.pitch(0.5));
-+    r.press(Btn::Left);
++    r.choose(Btn::Left);
 +    r.run(0.5);
-+    assert_eq!(r.track(), 1, "left, early in a song, is the one before");
++    assert_eq!(r.track(), 1, "the one before");
 +
 +    r.press(Btn::A);
 +    r.run(0.6);
@@ -5033,7 +6063,8 @@ index 0000000..08cfa8c
 +    let Some(mut r) = rig(true) else { return };
 +    r.play("Three Tones");
 +    r.press(Btn::Right);
-+    r.press(Btn::Right);
++    r.choose(Btn::Right);
++    r.run(0.1);
 +    assert_eq!(r.track(), 2);
 +    r.run(9.0);
 +    assert_eq!(r.track(), 0);
@@ -5051,7 +6082,7 @@ index 0000000..08cfa8c
 +    for pitch in [330.0, 440.0, 550.0, 660.0] {
 +        r.run(0.6);
 +        assert!(near(r.pitch(0.3), pitch), "{pitch}: {}", r.pitch(0.3));
-+        r.press(Btn::Right);
++        r.choose(Btn::Right);
 +    }
 +}
 +
@@ -5070,7 +6101,7 @@ index 0000000..08cfa8c
 +    let _one = lock();
 +    let Some(mut r) = rig(true) else { return };
 +    r.play("Come On");
-+    r.press(Btn::Right);
++    r.choose(Btn::Right);
 +    r.run(4.0);
 +    r.shot("12 long title sliding");
 +    r.press(Btn::B);
@@ -5085,7 +6116,7 @@ index 0000000..08cfa8c
 +    r.settle();
 +    assert_eq!(r.view(), View::Closed);
 +    let titles = r.f.music().titles();
-+    r.press(Btn::X);
++    r.press(Btn::Down);
 +    assert!(r.f.music().settled(), "nothing left to wait for");
 +
 +    // The next start finds them on the card, and finds them the same.
@@ -5100,8 +6131,7 @@ index 0000000..08cfa8c
 +    r.f = f;
 +    r.settle();
 +    assert_eq!(r.f.music().titles(), titles);
-+    r.press(Btn::X);
-+    r.run(0.3);
++    r.deck(Btn::Down);
 +    r.shot("16 from the card");
 +}
 +
@@ -5114,16 +6144,20 @@ index 0000000..08cfa8c
 +    assert!(r.quiet(0.2));
 +    r.press(Btn::Right);
 +    r.run(0.15);
-+    assert!(r.loudest(0.2) > 200, "the games");
++    let game = r.loudest(0.2);
++    assert!(game > 200, "the games");
 +    r.run(0.5);
 +    assert!(r.quiet(0.2), "and only as they move");
-+    r.press(Btn::X);
++    r.press(Btn::Down);
++    r.run(0.15);
++    let deck = r.loudest(0.2);
++    assert!(deck > game * 5 / 4, "from one to the other: {deck}, {game}");
 +    r.run(0.5);
 +    assert!(r.quiet(0.2));
 +    r.press(Btn::Right);
 +    r.run(0.15);
 +    assert!(r.loudest(0.2) > 200, "the CDs");
-+    r.press(Btn::X);
++    r.deck(Btn::Up);
 +
 +    // MENU, General, and down to the row. Each is heard as it is picked, and Off
 +    // is silent there and on both shelves.
@@ -5156,7 +6190,9 @@ index 0000000..08cfa8c
 +        r.press(Btn::Right);
 +        r.run(0.15);
 +        assert!(r.quiet(0.2), "off, with {:?} open", r.view());
-+        r.press(Btn::X);
++        r.press(Btn::Down);
++        r.run(0.15);
++        assert!(r.quiet(0.2), "off, on the way from it");
 +    }
 +}
 +
@@ -5164,7 +6200,7 @@ index 0000000..08cfa8c
 +fn every_scroll_sound_fits_the_ring_whole() {
 +    let most = slot::audio::ring_capacity(HZ as u32) as f32 / HZ as f32;
 +    for s in ScrollSound::ALL {
-+        for sfx in [Sfx::Cart(s), Sfx::Case(s)] {
++        for sfx in [Sfx::Cart(s), Sfx::Case(s), Sfx::Deck(s)] {
 +            assert_eq!(sfx.tail() > 0.02, s != ScrollSound::Off, "{sfx:?}");
 +            assert!(sfx.tail() < most, "{sfx:?} is {} s", sfx.tail());
 +        }
@@ -5205,7 +6241,7 @@ index 0000000..08cfa8c
 +    r.press(Btn::B);
 +    r.run(0.5);
 +    r.shot("18 games on my picture");
-+    r.press(Btn::X);
++    r.deck(Btn::Down);
 +    r.settle();
 +    r.shot("19 CDs on my picture");
 +    let (w, px) = (out_w() as usize, r.c.read_frame());
@@ -5217,7 +6253,7 @@ index 0000000..08cfa8c
 +fn an_empty_card_says_what_to_do() {
 +    let _one = lock();
 +    let Some(mut r) = rig(false) else { return };
-+    r.press(Btn::X);
++    r.deck(Btn::Down);
 +    r.settle();
 +    for b in [Btn::Left, Btn::Right, Btn::A, Btn::Start, Btn::L1] {
 +        r.press(b);
@@ -5235,7 +6271,8 @@ index 0000000..08cfa8c
 +    let _one = lock();
 +    let Some(mut r) = rig(true) else { return };
 +    r.play("Three Tones");
-+    r.press(Btn::X);
++    r.press(Btn::B);
++    r.deck(Btn::Down);
 +    assert_eq!(r.view(), View::Closed);
 +    assert!(r.f.music().playing(), "closing the shelf does not stop it");
 +    r.press(Btn::A);
@@ -5254,10 +6291,10 @@ index 0000000..08cfa8c
 +fn the_games_do_not_hear_the_music_buttons() {
 +    let _one = lock();
 +    let Some(mut r) = rig(true) else { return };
-+    r.press(Btn::X);
++    r.deck(Btn::Down);
 +    r.settle();
 +    let game = r.f.app().selected_stem().map(str::to_string);
-+    for b in [Btn::Right, Btn::Y, Btn::L1, Btn::R1, Btn::Start, Btn::Up] {
++    for b in [Btn::Right, Btn::Y, Btn::X, Btn::B, Btn::L1, Btn::R1, Btn::Start] {
 +        r.press(b);
 +        assert!(matches!(r.f.app().phase(), Phase::Shelf), "{b:?}");
 +        assert_eq!(r.view(), View::Shelf, "{b:?}");
@@ -5305,4 +6342,162 @@ index 0000000..08cfa8c
 +        r.f.advance_at(&mut r.keys, r.now as Millis, DT);
 +    }
 +    assert!(r.f.app().powering_off(), "paused and asleep is idle");
++}
++
++#[test]
++fn up_and_down_go_between_the_shelves_and_nothing_else_does() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    let game = r.f.app().selected_stem().map(str::to_string);
++    r.press(Btn::X);
++    assert_eq!(r.view(), View::Closed, "X is not the way in any more");
++    for (b, view) in [
++        (Btn::Down, View::Shelf),
++        (Btn::Down, View::Closed),
++        (Btn::Up, View::Shelf),
++        (Btn::Up, View::Closed),
++    ] {
++        r.keys.0.push_back(vec![RawEvent::Down(b)]);
++        r.keys.0.push_back(vec![RawEvent::Up(b)]);
++        for i in 0..12 {
++            r.run(DT);
++            if i % 3 == 2 {
++                r.shot(&format!("21 {b:?} to {view:?} {i:02}"));
++            }
++        }
++        assert_eq!(r.view(), view);
++        r.run(1.0);
++        assert_eq!(r.f.music().drawn(), view == View::Shelf, "it comes to rest");
++    }
++    assert_eq!(
++        r.f.app().selected_stem().map(str::to_string),
++        game,
++        "the games stay where they were"
++    );
++    // Held, it is still one shelf.
++    r.hold(Btn::Down, 1.5);
++    assert_eq!(r.view(), View::Shelf);
++
++    // A let go of on the other shelf does not start the game left behind.
++    r.deck(Btn::Up);
++    r.keys.0.push_back(vec![RawEvent::Down(Btn::A)]);
++    r.keys.0.push_back(vec![RawEvent::Down(Btn::Down)]);
++    r.keys.0.push_back(vec![RawEvent::Up(Btn::A)]);
++    r.keys.0.push_back(vec![RawEvent::Up(Btn::Down)]);
++    r.run(1.0);
++    assert!(matches!(r.f.app().phase(), Phase::Shelf));
++    assert_eq!(r.view(), View::Shelf);
++}
++
++#[test]
++fn a_song_is_picked_out_without_disturbing_the_one_playing() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.play("Many Songs");
++    let ms = r.ms();
++    for b in [Btn::Down, Btn::Right, Btn::Down] {
++        r.press(b);
++    }
++    assert_eq!(r.f.music().picked(), Some(3));
++    r.press(Btn::Up);
++    r.press(Btn::Left);
++    assert_eq!(r.f.music().picked(), Some(1));
++    r.run(1.0);
++    assert_eq!(r.track(), 0);
++    assert!(r.f.music().playing());
++    assert!(r.ms() > ms + 900, "it never stopped");
++    assert!(near(r.pitch(0.5), 330.0));
++    r.shot("22 a song picked out");
++
++    // Back on the one playing, A is pause again.
++    r.press(Btn::Up);
++    assert_eq!(r.f.music().picked(), None);
++    r.press(Btn::A);
++    r.run(0.2);
++    assert!(!r.f.music().playing());
++    assert_eq!(r.track(), 0);
++
++    // And picked out while paused, it plays.
++    r.press(Btn::Down);
++    r.press(Btn::A);
++    r.run(0.6);
++    assert_eq!(r.track(), 1);
++    assert!(r.f.music().playing());
++
++    // Left alone, the list goes back to the song that is playing.
++    r.press(Btn::Down);
++    r.run(7.0);
++    assert_eq!(r.f.music().picked(), Some(2));
++    r.run(1.5);
++    assert_eq!(r.f.music().picked(), None);
++
++    r.press(Btn::Down);
++    r.press(Btn::B);
++    r.press(Btn::A);
++    assert_eq!(r.f.music().picked(), None, "nor is it kept on the way out");
++    assert_eq!(r.track(), 1);
++}
++
++#[test]
++fn a_held_direction_runs_through_the_songs_faster_and_faster() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.play("Many Songs");
++    let at = |r: &Rig| r.f.music().picked().unwrap_or(0);
++    r.keys.0.push_back(vec![RawEvent::Down(Btn::Down)]);
++    r.run(0.9);
++    let first = at(&r);
++    r.run(0.5);
++    let middle = at(&r);
++    r.run(0.5);
++    let later = at(&r);
++    assert!((4..9).contains(&first), "{first} in the first 0.9 s");
++    assert!(later - middle >= 8, "{middle} to {later} in half a second");
++    r.shot("23 running through");
++    r.run(2.0);
++    assert_eq!(at(&r), 39, "and stops at the last");
++    r.keys.0.push_back(vec![RawEvent::Up(Btn::Down)]);
++    r.run(0.5);
++    assert_eq!(at(&r), 39);
++    r.shot("24 the last song");
++    r.press(Btn::Down);
++    assert_eq!(r.f.music().picked(), None, "a press goes round to the first");
++    r.press(Btn::Up);
++    assert_eq!(at(&r), 39);
++    assert_eq!(r.track(), 0, "with the first still playing");
++    r.press(Btn::A);
++    r.run(0.8);
++    assert_eq!(r.track(), 39);
++}
++
++#[test]
++fn the_song_over_the_shelf_is_there_if_you_ask() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    let top = |r: &Rig| r.c.read_frame()[..out_w() as usize * 4 * 40].to_vec();
++    let bare = top(&r);
++    r.play("Many Songs");
++    r.press(Btn::B);
++    r.run(0.5);
++    assert!(top(&r) == bare, "nothing over the CDs");
++    r.shot("25 no title");
++
++    r.press(Btn::Menu);
++    r.run(0.6);
++    r.press(Btn::A);
++    for _ in 0..9 {
++        if r.f.app().quick_menu() == Some(QuickRow::MusicTitle) {
++            break;
++        }
++        r.press(Btn::Down);
++    }
++    r.press(Btn::Right);
++    r.shot("26 music title setting");
++    assert!(slot_store::read_slot_state(r.root.path()).show_music_title);
++    r.press(Btn::B);
++    r.press(Btn::B);
++    r.run(0.5);
++    assert!(top(&r) != bare, "the song over the CDs");
++    r.shot("27 title");
 +}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The sounds a shelf can make as it moves on by one, each for a cartridge and for
-a CD case.
+a CD case, and a heavier one for going from one shelf to the other.
 
     python3 tools/slide-sounds.py upstream/slot/crates/slot/assets
 
@@ -72,18 +72,32 @@ def tick(k):
     return lay(40, (0, 1.0, ring(40, [(1500, 0.9, 4), (2700, 0.6, 3), (420, 0.4, 6)], k)))
 
 
+def thump():
+    """Weight, pitched where a speaker this small still has some."""
+    x = t(100)
+    hz = 170 + 330 * np.exp(-x * 1000 / 12)
+    return np.sin(2 * np.pi * np.cumsum(hz) / HZ) * np.exp(-x * 1000 / 14)
+
+
+def deck(name):
+    """The same sound, lower, landing on a thump and driven harder."""
+    lands = {"clack": 24, "swoop": 62, "tick": 0}[name]
+    out = lay(125, (0, 1.0, SOUNDS[name](0.72)), (lands, 0.75, thump()))
+    return np.tanh(1.2 * out / np.abs(out).max())
+
+
 SOUNDS = {"clack": clack, "swoop": swoop, "tick": tick}
 PEAK = {"clack": 7000, "swoop": 5000, "tick": 6000}
 
 
-def pcm(name, k):
-    out = SOUNDS[name](k)
+def pcm(out, peak):
     fade = int(HZ * 0.004)
     out[-fade:] *= np.linspace(1, 0, fade)
-    return (out / np.abs(out).max() * PEAK[name]).astype("<i2")
+    return (out / np.abs(out).max() * peak).astype("<i2")
 
 
 if __name__ == "__main__":
     for name in SOUNDS:
-        pcm(name, 1.0).tofile(f"{sys.argv[1]}/{name}_cart.pcm")
-        pcm(name, 1.45).tofile(f"{sys.argv[1]}/{name}_case.pcm")
+        pcm(SOUNDS[name](1.0), PEAK[name]).tofile(f"{sys.argv[1]}/{name}_cart.pcm")
+        pcm(SOUNDS[name](1.45), PEAK[name]).tofile(f"{sys.argv[1]}/{name}_case.pcm")
+        pcm(deck(name), 10000).tofile(f"{sys.argv[1]}/{name}_deck.pcm")

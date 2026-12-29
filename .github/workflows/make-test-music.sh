@@ -57,6 +57,15 @@ for n in 1.01 1.02 2.01 2.02; do
 	i=$((i + 110))
 done
 
+# More than fits on the player, for running through.
+i=1
+while [ $i -le 40 ]; do
+	secs=3
+	[ $i -gt 2 ] || secs=40
+	song "$m/Many Songs/$(printf %02d $i).flac" 330 $secs "Number $i" $i "Many Songs" "The Oscillators" -sample_fmt s16
+	i=$((i + 1))
+done
+
 song "$m/Plain Disc/01 Only Song.mp3" 330 5 "" "" "" "" -b:a 128k -map_metadata -1
 
 mkdir -p "$m/Scratched"

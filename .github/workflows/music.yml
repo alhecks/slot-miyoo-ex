@@ -45,7 +45,7 @@ jobs:
         run: |
           set -eu
           cargo clippy -p slot $FEATURES --lib --test music > ../../clippy.txt 2>&1 || { tail -60 ../../clippy.txt; exit 1; }
-          if grep -A14 -B6 -E -- '--> crates/slot/(src/music|tests/music)' ../../clippy.txt; then exit 1; fi
+          if grep -A14 -B6 -E -- '--> crates/slot/(src/music|src/kept_time|tests/music)' ../../clippy.txt; then exit 1; fi
 
   music:
     runs-on: ubuntu-latest
@@ -56,6 +56,7 @@ jobs:
       - name: Apply the patches
         run: cd upstream/slot && for p in ../../patches/*.patch; do git apply "$p"; done
       - name: Make some CDs
+        timeout-minutes: 8
         run: |
           set -eu
           sudo apt-get update -qq
@@ -65,7 +66,7 @@ jobs:
           cd upstream/slot
           git add -A
           cargo fmt --all
-          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-store crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
+          git diff -- crates/slot/src/music crates/slot/src/kept_time.rs crates/slot/tests/kept_time.rs crates/slot-power crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-store crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
       - name: Test
         working-directory: upstream/slot
         run: |
