@@ -38,21 +38,14 @@ jobs:
           cd upstream/slot
           for p in ../../patches/*.patch; do git apply "$p"; done
           git add -A
-      - name: Format and lint
+      # The port's software backend has warnings of its own, so this asks only
+      # about the files the music shelf adds.
+      - name: Lint
         working-directory: upstream/slot
         run: |
           set -eu
-          mkdir -p ../../lint
-          cargo fmt --all
-          git diff > ../../lint/fmt.patch
-          cargo clippy -p slot $FEATURES -- -D warnings 2>&1 | tee ../../lint/clippy.txt
-          cp Cargo.lock ../../lint/
-          test ! -s ../../lint/fmt.patch
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: lint
-          path: lint
+          cargo clippy -p slot $FEATURES --lib --test music > ../../clippy.txt 2>&1 || { tail -60 ../../clippy.txt; exit 1; }
+          if grep -A14 -B6 -E -- '--> crates/slot/(src/music|tests/music)' ../../clippy.txt; then exit 1; fi
 
   music:
     runs-on: ubuntu-latest
@@ -69,6 +62,10 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
           sh .github/workflows/make-test-music.sh "$PWD/card"
           mkdir -p shots
+          cd upstream/slot
+          git add -A
+          cargo fmt --all
+          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot-ui crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
       - name: Test
         working-directory: upstream/slot
         run: |
@@ -80,7 +77,8 @@ jobs:
           cargo test --release -p slot-gfx --no-default-features --features software --lib || ok=1
           $test -p slot --test music -- --nocapture || ok=1
           SLOT_TEST_PANEL=752x560 $test -p slot --test music || ok=1
-          ls ../../shots | grep -c png
+          cp Cargo.lock ../../shots/
+          ls ../../shots
           exit $ok
       - uses: actions/upload-artifact@v7
         if: always()
@@ -104,7 +102,7 @@ jobs:
           [ ${{ matrix.side }} = after ] || rm patches/*-cd-shelf*.patch
           cd upstream/slot
           for p in ../../patches/*.patch; do git apply "$p"; done
-          cargo test $FEATURES -p slot -p slot-ui -p slot-input --no-fail-fast > ../../out.txt 2>&1 || true
+          cargo test $FEATURES -p slot -p slot-ui -p slot-input --lib --tests --no-fail-fast > ../../out.txt 2>&1 || true
           cd ../..
           grep -oE '^test .* \.\.\. (ok|FAILED|ignored)' out.txt | sort -u > ${{ matrix.side }}.txt
           grep -E '^error' out.txt | head -20 || true

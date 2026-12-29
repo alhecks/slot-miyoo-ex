@@ -2898,10 +2898,10 @@ index 03e192f..405434c 100644
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..1f2857f
+index 0000000..28e01ce
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,470 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -2990,7 +2990,8 @@ index 0000000..1f2857f
 +        Some((w, h)) => set_panel_size(w.parse().expect("w"), h.parse().expect("h")),
 +        None => set_panel_size(640, 480),
 +    }
-+    let root = common::tmp_root_with_carts(&["Golden Sun"]);
++    // Two, because a card with one game boots into it and has no shelf.
++    let root = common::tmp_root_with_carts(&["Emerald", "Golden Sun"]);
 +    common::clocked(root.path());
 +    if music {
 +        copy(&songs, &root.path().join("Music"));
