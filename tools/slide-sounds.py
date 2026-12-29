@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The sounds a shelf makes as it moves on by one: a cartridge's and a CD case's.
+"""The sounds a shelf can make as it moves on by one, each for a cartridge and for
+a CD case.
 
-    python3 tools/slide-sounds.py clack upstream/slot/crates/slot/assets
+    python3 tools/slide-sounds.py upstream/slot/crates/slot/assets
 
-writes cart.pcm and case.pcm (48 kHz, mono, signed 16-bit, as slot's own two
-are). Needs numpy. Kept under the ring's 133 ms, so one is laid down whole and a
+writes clack_cart.pcm, clack_case.pcm and so on (48 kHz, mono, signed 16-bit, as
+slot's own two are). Needs numpy. Kept under the ring's 133 ms, so one is laid down whole and a
 held button never cuts the last one short.
 """
 import sys
@@ -67,16 +68,12 @@ def swoop(k):
     return lay(125, (0, 1.0, whoosh(125, k, 3)))
 
 
-def both(k):
-    return lay(130, (0, 0.5, whoosh(85, k, 4)), (68, 1.0, knock(k, 5)))
-
-
 def tick(k):
     return lay(40, (0, 1.0, ring(40, [(1500, 0.9, 4), (2700, 0.6, 3), (420, 0.4, 6)], k)))
 
 
-SOUNDS = {"clack": clack, "swoop": swoop, "both": both, "tick": tick}
-PEAK = {"clack": 7000, "swoop": 5000, "both": 7000, "tick": 6000}
+SOUNDS = {"clack": clack, "swoop": swoop, "tick": tick}
+PEAK = {"clack": 7000, "swoop": 5000, "tick": 6000}
 
 
 def pcm(name, k):
@@ -87,6 +84,6 @@ def pcm(name, k):
 
 
 if __name__ == "__main__":
-    name, to = sys.argv[1:]
-    pcm(name, 1.0).tofile(f"{to}/cart.pcm")
-    pcm(name, 1.45).tofile(f"{to}/case.pcm")
+    for name in SOUNDS:
+        pcm(name, 1.0).tofile(f"{sys.argv[1]}/{name}_cart.pcm")
+        pcm(name, 1.45).tofile(f"{sys.argv[1]}/{name}_case.pcm")

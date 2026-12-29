@@ -65,7 +65,7 @@ jobs:
           cd upstream/slot
           git add -A
           cargo fmt --all
-          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
+          git diff -- crates/slot/src/music crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-store crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
       - name: Test
         working-directory: upstream/slot
         run: |
@@ -104,7 +104,7 @@ jobs:
           for p in ../../patches/*.patch; do git apply "$p"; done
           # Some of upstream's tests need its desktop build. Leave those out,
           # by asking the compiler which they are.
-          tests="cargo test $FEATURES -p slot -p slot-ui -p slot-input --lib --tests"
+          tests="cargo test $FEATURES -p slot -p slot-ui -p slot-input -p slot-store --lib --tests"
           while ! $tests --no-run > ../../build.txt 2>&1; do
             bad=$(sed -nE 's/.*could not compile `([a-z-]+)` \(test "([a-z0-9_]+)".*/\1\/tests\/\2.rs/p' ../../build.txt | sort -u)
             [ -n "$bad" ] || { tail -40 ../../build.txt; exit 1; }
