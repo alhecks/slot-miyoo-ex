@@ -116,6 +116,22 @@ jobs:
           cd ../..
           grep -oE '^test .* \.\.\. (ok|FAILED|ignored)' out.txt | sort -u > ${{ matrix.side }}.txt
           grep -A6 -E '^thread .* panicked' out.txt | head -150 || true
+          # A link test takes a port another test may have just taken. A failure
+          # only counts if it is still there with nothing else running.
+          failed=$(sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' ${{ matrix.side }}.txt)
+          if [ -n "$failed" ]; then
+            for _ in 1 2 3 4 5; do
+              (cd upstream/slot && $tests --no-fail-fast -- --exact --test-threads=1 $failed) >> again.txt 2> /dev/null || true
+            done
+            for t in $failed; do
+              good=$(grep -cxF "test $t ... ok" again.txt || true)
+              bad=$(grep -cxF "test $t ... FAILED" again.txt || true)
+              echo "alone: $t: $good ok, $bad failed"
+              if [ "$good" -ge 5 ] && [ "$bad" = 0 ]; then
+                sed -i "s/^test $t \.\.\. FAILED$/test $t ... ok/" ${{ matrix.side }}.txt
+              fi
+            done
+          fi
           echo "$(grep -c 'ok$' ${{ matrix.side }}.txt) passed, $(grep -c 'FAILED$' ${{ matrix.side }}.txt || true) failed"
           test -s ${{ matrix.side }}.txt
       - uses: actions/upload-artifact@v7

@@ -500,10 +500,10 @@ index 82029ca..5d8b472 100644
  pub mod prefetch;
 diff --git a/crates/slot/src/music/cover.rs b/crates/slot/src/music/cover.rs
 new file mode 100644
-index 0000000..2084632
+index 0000000..00b6118
 --- /dev/null
 +++ b/crates/slot/src/music/cover.rs
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,482 @@
 +//! Album art: decoded once to a small square, then printed on a jewel case and
 +//! on a disc. Pixels only, so all of it can run on a worker.
 +
@@ -656,7 +656,11 @@ index 0000000..2084632
 +    /// A whole disc with the cover printed on it, `d` across.
 +    pub fn disc(&self, d: u32) -> Face {
 +        let mut face = self.print(d);
-+        for (under, over) in face.rgba.chunks_exact_mut(4).zip(rings(d).rgba.chunks_exact(4)) {
++        for (under, over) in face
++            .rgba
++            .chunks_exact_mut(4)
++            .zip(rings(d).rgba.chunks_exact(4))
++        {
 +            let (a, b) = (f32::from(over[3]) / 255.0, f32::from(under[3]) / 255.0);
 +            let out = a + b * (1.0 - a);
 +            for i in 0..3 {
@@ -1362,10 +1366,10 @@ index 0000000..fef66d0
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..a3d909e
+index 0000000..16df140
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1017 @@
+@@ -0,0 +1,1015 @@
 +//! The CD shelf: a second shelf beside the games, and the player its discs go
 +//! into. Nothing here runs, and nothing is held, until it is opened.
 +//!
@@ -1386,9 +1390,7 @@ index 0000000..a3d909e
 +
 +use slot_gfx::{out_h, Canvas, Compositor, Draw, TexId};
 +use slot_input::{Action, Btn, Millis};
-+use slot_ui::{
-+    arrows_hint_face, ease, hint_face, repeat_gap, UndoFace, OMEGA, REPEAT_DELAY_MS,
-+};
++use slot_ui::{arrows_hint_face, ease, hint_face, repeat_gap, UndoFace, OMEGA, REPEAT_DELAY_MS};
 +
 +use crate::app::App;
 +use crate::audio::{Ring, Sfx};
