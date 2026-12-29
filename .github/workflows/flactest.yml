@@ -1,0 +1,70 @@
+# Builds the FLAC test for the handheld, after checking that the same code
+# decodes FLAC and MP3 on the runner and, under qemu, as the armv7 binary.
+# Neither is evidence about the device's speed; the report off the card is.
+name: flactest
+
+on:
+  push:
+    branches: [music-player]
+    paths: ['flactest/**', '.github/workflows/flactest.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Make test songs
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg qemu-user-static
+          mkdir -p out/Music/test
+          tone="aevalsrc=0.4*sin(2*PI*(330+110*floor(mod(t\,4)))*t)|0.4*sin(2*PI*(220+55*floor(mod(t\,4)))*t):d=12"
+          mk() { ffmpeg -v error -f lavfi -i "$tone:s=$1" "${@:3}" "out/Music/test/$2"; }
+          mk 44100 "1 cd quality.flac" -sample_fmt s16
+          mk 96000 "2 hi-res.flac" -sample_fmt s32 -bits_per_raw_sample 24
+          mk 44100 "3 mp3.mp3" -b:a 320k
+
+      - name: Build the toolchain image
+        run: docker build -t slot-miyoo-toolchain:latest toolchain/
+
+      - name: Build and check
+        run: |
+          set -eu
+          box() {
+            docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/src -w /src/flactest \
+              -e HOME=/tmp -e CARGO_HOME=/src/.cargo-home slot-miyoo-toolchain:latest bash -c "$1"
+          }
+          t=armv7-unknown-linux-gnueabihf
+          box "cargo fmt --check || true; cargo build --release --target $t"
+          bin=flactest/target/$t/release/flactest
+          file "$bin" | grep -q "ELF 32-bit LSB .*ARM"
+          floor=$(box "arm-linux-gnueabihf-objdump -T target/$t/release/flactest" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "glibc floor $floor"
+          [ "$(printf '%s\nGLIBC_2.28\n' "$floor" | sort -V | tail -1)" = GLIBC_2.28 ]
+          docker run --rm --privileged multiarch/qemu-user-static --reset -p yes >/dev/null
+          docker run --rm --platform linux/arm/v7 -v "$PWD":/src arm32v7/debian:bullseye-slim \
+            /src/$bin --check /src/out/Music/test
+
+      - name: Assemble the card files
+        run: |
+          set -eu
+          mkdir -p out/System
+          cp flactest/target/armv7-unknown-linux-gnueabihf/release/flactest out/System/
+          cp flactest/flactest.sh out/System/
+          cp flactest/Cargo.lock out/
+          touch out/flactest-run
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flactest
+          path: out
+          if-no-files-found: error
