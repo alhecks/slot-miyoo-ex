@@ -1,0 +1,162 @@
+# The CD shelf: built, tested and drawn, then packed as a card zip.
+#
+# The three jobs do not wait for one another. `before` runs slot's own tests
+# without the music patch, because this port already fails some of them on
+# Linux: what matters is that the list does not grow.
+name: music
+
+on:
+  push:
+    branches: [music-player]
+    paths:
+      - 'patches/**'
+      - 'taskfile.yml'
+      - '.github/workflows/music.yml'
+      - '.github/workflows/make-test-music.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: music-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FEATURES: --no-default-features --features device,software,miyoo
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Apply the patches
+        run: |
+          set -eu
+          cd upstream/slot
+          for p in ../../patches/*.patch; do git apply "$p"; done
+          git add -A
+      - name: Format and lint
+        working-directory: upstream/slot
+        run: |
+          set -eu
+          mkdir -p ../../lint
+          cargo fmt --all
+          git diff > ../../lint/fmt.patch
+          cargo clippy -p slot $FEATURES -- -D warnings 2>&1 | tee ../../lint/clippy.txt
+          cp Cargo.lock ../../lint/
+          test ! -s ../../lint/fmt.patch
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lint
+          path: lint
+
+  music:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Apply the patches
+        run: cd upstream/slot && for p in ../../patches/*.patch; do git apply "$p"; done
+      - name: Make some CDs
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          sh .github/workflows/make-test-music.sh "$PWD/card"
+          mkdir -p shots
+      - name: Test
+        working-directory: upstream/slot
+        run: |
+          set -eu
+          export SLOT_TEST_MUSIC=$PWD/../../card SCRATCH_PNG_DIR=$PWD/../../shots
+          test="cargo test --release $FEATURES"
+          ok=0
+          $test -p slot --lib music:: || ok=1
+          cargo test --release -p slot-gfx --no-default-features --features software --lib || ok=1
+          $test -p slot --test music -- --nocapture || ok=1
+          SLOT_TEST_PANEL=752x560 $test -p slot --test music || ok=1
+          ls ../../shots | grep -c png
+          exit $ok
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots
+          path: shots
+
+  slot-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Run slot's own tests
+        run: |
+          set -eu
+          [ ${{ matrix.side }} = after ] || rm patches/*-cd-shelf*.patch
+          cd upstream/slot
+          for p in ../../patches/*.patch; do git apply "$p"; done
+          cargo test $FEATURES -p slot -p slot-ui -p slot-input --no-fail-fast > ../../out.txt 2>&1 || true
+          cd ../..
+          grep -oE '^test .* \.\.\. (ok|FAILED|ignored)' out.txt | sort -u > ${{ matrix.side }}.txt
+          grep -E '^error' out.txt | head -20 || true
+          echo "$(grep -c 'ok$' ${{ matrix.side }}.txt) passed, $(grep -c 'FAILED$' ${{ matrix.side }}.txt || true) failed"
+          test -s ${{ matrix.side }}.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ matrix.side }}
+          path: ${{ matrix.side }}.txt
+
+  no-new-failures:
+    needs: slot-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tests-*
+          merge-multiple: true
+      - run: |
+          set -eu
+          grep 'ok$' before.txt | sed 's/ \.\.\. .*//' > passed-before
+          grep 'ok$' after.txt | sed 's/ \.\.\. .*//' > passed-after
+          echo "before $(wc -l < passed-before), after $(wc -l < passed-after)"
+          grep 'FAILED$' before.txt | sed 's/^/already failing: /' || true
+          lost=$(comm -23 passed-before passed-after)
+          [ -z "$lost" ] || { echo "passed before, not now:"; echo "$lost"; exit 1; }
+
+  card:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install Task
+        run: curl -fsSL https://taskfile.dev/install.sh | sh -s -- -b /usr/local/bin
+      - name: Build the zip
+        run: task release OUT=release
+      - name: Check it
+        run: |
+          set -eu
+          file release/stage/System/slot | grep -q "ELF 32-bit LSB .*ARM"
+          floor=$(task glibc 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "glibc floor $floor"
+          [ "$(printf '%s\nGLIBC_2.28\n' "$floor" | sort -V | tail -1)" = GLIBC_2.28 ]
+          ls -l release/stage/System
+          (cd release/stage && find . -type f -exec sha256sum {} +) > release/sums.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: card
+          path: |
+            release/*.zip
+            release/sums.txt
+          if-no-files-found: error
