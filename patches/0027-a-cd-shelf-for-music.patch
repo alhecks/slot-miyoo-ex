@@ -443,6 +443,43 @@ index 30ce1d2..f300f41 100644
          left_stick_dpad: left_stick_dpad.unwrap_or(fallback.left_stick_dpad),
          lid_off_min,
          bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
+diff --git a/crates/slot-store/tests/durability.rs b/crates/slot-store/tests/durability.rs
+index adf112b..50a60a5 100644
+--- a/crates/slot-store/tests/durability.rs
++++ b/crates/slot-store/tests/durability.rs
+@@ -3,7 +3,7 @@ mod common;
+ use common::tmp_root;
+ use slot_store::{
+     atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, GbPalette,
+-    Platform, Recent, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS, FF_SPEED_DEFAULT,
++    Platform, Recent, ScrollSound, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS, FF_SPEED_DEFAULT,
+ };
+ use tempfile::tempdir;
+ 
+@@ -244,6 +244,7 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
+             wallpaper_tint: WallpaperTint::Off,
+             show_recents: false,
+             show_titles: false,
++            scroll_sound: ScrollSound::Clack,
+             left_stick_dpad: true,
+             lid_off_min: None,
+             bezel_gba: BezelPick::Ags102,
+@@ -276,6 +277,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+         gb_palettes: true,
+         gb_palette: GbPalette::parse("GBC Dark Green →A").unwrap(),
+         wallpaper_tint: WallpaperTint::Medium,
++        scroll_sound: ScrollSound::Swoop,
+         colour_correction_gbc: true,
+         shader_gbc: Shader::Grid,
+         bezel_gba: BezelPick::None,
+@@ -307,6 +309,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+         "gb_palette=GBC Dark Green →A",
+         "appearance=dark",
+         "wallpaper_tint=medium",
++        "scroll_sound=swoop",
+         "bezel_gba=none",
+         "bezel_gb=default",
+         "bezel_gbc=Pocket.png",
 diff --git a/crates/slot-ui/src/lib.rs b/crates/slot-ui/src/lib.rs
 index 768e67a..014bb41 100644
 --- a/crates/slot-ui/src/lib.rs

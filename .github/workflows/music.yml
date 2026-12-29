@@ -160,7 +160,10 @@ jobs:
           gone=$(LC_ALL=C comm -23 before.ok after.ok)
           echo "failing only now:"; echo "$new"
           echo "passing only before:"; echo "$gone"
-          [ -z "$new$gone" ]
+          [ -z "$new$gone" ] || {
+            echo "::error::failing only now: $(echo $new) / passing only before: $(echo $gone)"
+            exit 1
+          }
 
   card:
     runs-on: ubuntu-latest
