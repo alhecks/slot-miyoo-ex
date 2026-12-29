@@ -110,10 +110,12 @@ jobs:
             [ -n "$bad" ] || { tail -40 ../../build.txt; exit 1; }
             for t in $bad; do echo "needs the desktop build: $t"; rm "crates/$t"; done
           done
-          $tests --no-fail-fast > ../../out.txt 2>&1 || true
+          # Apart, because slot's own log goes round the test harness and lands in
+          # the middle of its lines.
+          $tests --no-fail-fast > ../../out.txt 2> ../../err.txt || true
           cd ../..
           grep -oE '^test .* \.\.\. (ok|FAILED|ignored)' out.txt | sort -u > ${{ matrix.side }}.txt
-          grep -E '^error' out.txt | head -20 || true
+          grep -A6 -E '^thread .* panicked' out.txt | head -150 || true
           echo "$(grep -c 'ok$' ${{ matrix.side }}.txt) passed, $(grep -c 'FAILED$' ${{ matrix.side }}.txt || true) failed"
           test -s ${{ matrix.side }}.txt
       - uses: actions/upload-artifact@v7
@@ -131,12 +133,18 @@ jobs:
           merge-multiple: true
       - run: |
           set -eu
-          grep 'ok$' before.txt | sed 's/ \.\.\. .*//' > passed-before
-          grep 'ok$' after.txt | sed 's/ \.\.\. .*//' > passed-after
-          echo "before $(wc -l < passed-before), after $(wc -l < passed-after)"
-          grep 'FAILED$' before.txt | sed 's/^/already failing: /' || true
-          lost=$(comm -23 passed-before passed-after)
-          [ -z "$lost" ] || { echo "passed before, not now:"; echo "$lost"; exit 1; }
+          for side in before after; do
+            for how in ok FAILED; do
+              grep "$how\$" $side.txt | sed 's/ \.\.\. .*//' | LC_ALL=C sort -u > $side.$how || true
+              echo "$side $how $(wc -l < $side.$how)"
+            done
+          done
+          echo "failing before and after:"; LC_ALL=C comm -12 before.FAILED after.FAILED
+          new=$(LC_ALL=C comm -13 before.FAILED after.FAILED)
+          gone=$(LC_ALL=C comm -23 before.ok after.ok)
+          echo "failing only now:"; echo "$new"
+          echo "passing only before:"; echo "$gone"
+          [ -z "$new$gone" ]
 
   card:
     runs-on: ubuntu-latest
