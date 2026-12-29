@@ -66,6 +66,14 @@ while [ $i -le 40 ]; do
 	i=$((i + 1))
 done
 
+# No spaces to break at, letters the label font has not got, and no cover.
+i=1 hz=330
+for t in "ひかりの街" "カタカナ・ブルース" "東京の夜（ライブ）" "霧と星" "Rain 雨の歌" \
+	"とても長い題名の歌がひとつだけ最後に入っているので横に流れるはずです"; do
+	song "$m/夏の終わり/$i $t.flac" $hz 20 "$t" $i "夏の終わりの海辺で" "音の研究所" -sample_fmt s16
+	i=$((i + 1)) hz=$((hz + 110))
+done
+
 song "$m/Plain Disc/01 Only Song.mp3" 330 5 "" "" "" "" -b:a 128k -map_metadata -1
 
 mkdir -p "$m/Scratched"
