@@ -50,6 +50,13 @@ for t in "An Overture for Nobody in Particular" \
 done
 art "$d/cover.jpg" 3000x3000 0xc1121f 0x003049
 
+# Both discs number their songs from one, and nothing says which is which.
+i=330
+for n in 1.01 1.02 2.01 2.02; do
+	song "$m/Two Discs/$n Song.flac" $i 5 "Song $n" "${n#*.}" "Two Discs" "The Oscillators" -sample_fmt s16
+	i=$((i + 110))
+done
+
 song "$m/Plain Disc/01 Only Song.mp3" 330 5 "" "" "" "" -b:a 128k -map_metadata -1
 
 mkdir -p "$m/Scratched"

@@ -334,18 +334,22 @@ index 2b2107e..8aa7eb7 100644
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
 diff --git a/crates/slot-store/src/lib.rs b/crates/slot-store/src/lib.rs
-index 79f85e8..30cafb3 100644
+index 79f85e8..ea4becc 100644
 --- a/crates/slot-store/src/lib.rs
 +++ b/crates/slot-store/src/lib.rs
-@@ -37,7 +37,7 @@ pub use platform::Platform;
+@@ -37,9 +37,9 @@ pub use platform::Platform;
  pub use ring::{StateEntry, StateRing, RING_MAX};
  pub use scan::{initial, is_hidden, listing, scan, sort_key, Cart, StoreError};
  pub use slot_state::{
 -    read_slot_state, write_slot_state, Appearance, BezelPick, Recent, Shader, SlotState,
-+    read_slot_state, write_slot_state, Appearance, BezelPick, Recent, ScrollSound, Shader, SlotState,
-     WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT,
-     LID_OFF_MIN, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
+-    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT,
+-    LID_OFF_MIN, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
++    read_slot_state, write_slot_state, Appearance, BezelPick, Recent, ScrollSound, Shader,
++    SlotState, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS,
++    FF_SPEED_DEFAULT, LID_OFF_MIN, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
  };
+ pub use stamp::{
+     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 diff --git a/crates/slot-store/src/slot_state.rs b/crates/slot-store/src/slot_state.rs
 index 30ce1d2..f300f41 100644
 --- a/crates/slot-store/src/slot_state.rs
@@ -1397,18 +1401,20 @@ literal 0
 HcmV?d00001
 
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..b06bff7 100644
+index 1514809..77a4837 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
-@@ -8,7 +8,7 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
+@@ -8,8 +8,8 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
  use slot_retro::LinkChannel;
  use slot_store::{
      format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BezelPick, Cart, Core,
 -    GbColors, Platform, Recent, Shader, SlotState, StateEntry, StateRing, WallpaperPick,
-+    GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing, WallpaperPick,
-     WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
+-    WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
++    GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing,
++    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
  };
  use slot_ui::{
+     board_from, board_zoom, draw_empty_slot, draw_footer, draw_ground, draw_slot_name,
 @@ -704,6 +704,15 @@ impl App {
          &mut self.shelves[self.shelf_at].1
      }
@@ -2393,13 +2399,14 @@ index 0000000..2e8ea4c
 +}
 diff --git a/crates/slot/src/music/library.rs b/crates/slot/src/music/library.rs
 new file mode 100644
-index 0000000..682e07e
+index 0000000..1728bcb
 --- /dev/null
 +++ b/crates/slot/src/music/library.rs
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,426 @@
 +//! The CDs on the card. Any folder under `Music` that holds songs is one disc.
 +
 +use std::cmp::Ordering;
++use std::collections::HashSet;
 +use std::fs::File;
 +use std::path::{Path, PathBuf};
 +use std::sync::Arc;
@@ -2518,9 +2525,8 @@ index 0000000..682e07e
 +        };
 +        read.push((tags, track));
 +    }
-+    // Only when every song says where it goes: half a set of numbers sorts
-+    // worse than the file names do.
-+    if read.iter().all(|(t, _)| t.number.is_some()) {
++    let places: Vec<_> = read.iter().map(|(t, _)| (t.disc, t.number)).collect();
++    if trusted(&places) {
 +        read.sort_by_key(|(t, _)| (t.disc.unwrap_or(1), t.number));
 +    }
 +    let first = |f: fn(&Tags) -> Option<&String>| read.iter().find_map(|(t, _)| f(t)).cloned();
@@ -2541,6 +2547,16 @@ index 0000000..682e07e
 +        cache.save(disc, &detail);
 +    }
 +    Some(detail)
++}
++
++/// Whether the tags' disc and track numbers give an order. Half a set of them
++/// sorts worse than the file names do, and so does a set with two track ones,
++/// which is two discs whose tags do not say which is which.
++fn trusted(places: &[(Option<u32>, Option<u32>)]) -> bool {
++    let mut seen = HashSet::new();
++    places
++        .iter()
++        .all(|(disc, number)| number.is_some() && seen.insert((disc.unwrap_or(1), number)))
 +}
 +
 +/// The likeliest cover first.
@@ -2677,10 +2693,18 @@ index 0000000..682e07e
 +    digits.parse().ok()
 +}
 +
-+/// `01 - Come On.flac` is called `Come On`; `1999.flac` keeps its name.
++/// `01 - Come On.flac` and `2.01 Come On.flac` are called `Come On`; `1999.flac`
++/// keeps its name.
 +fn title_from(path: &Path) -> String {
 +    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-+    let rest = stem.trim_start_matches(|c: char| c.is_ascii_digit());
++    let mut rest = stem.trim_start_matches(|c: char| c.is_ascii_digit());
++    // A disc number was first, and this is the track's.
++    if let Some(track) = rest.strip_prefix(['.', '-']) {
++        let after = track.trim_start_matches(|c: char| c.is_ascii_digit());
++        if rest.len() < stem.len() && track.len() - after.len() == 2 {
++            rest = after;
++        }
++    }
 +    let bare = rest.trim_start_matches([' ', '-', '.', '_']);
 +    match rest.len() < stem.len() && bare.len() < rest.len() && !bare.is_empty() {
 +        true => bare.to_string(),
@@ -2746,9 +2770,23 @@ index 0000000..682e07e
 +        let t = |s: &str| title_from(Path::new(s));
 +        assert_eq!(t("01 - Come On.flac"), "Come On");
 +        assert_eq!(t("03 Come On! Feel.mp3"), "Come On! Feel");
++        assert_eq!(t("2.01 Come On.flac"), "Come On");
++        assert_eq!(t("1-12 - Come On.flac"), "Come On");
++        assert_eq!(t("1.01.flac"), "1.01");
 +        assert_eq!(t("1999.flac"), "1999");
 +        assert_eq!(t("7empest.mp3"), "7empest");
 +        assert_eq!(t("Intro.mp3"), "Intro");
++    }
++
++    #[test]
++    fn two_discs_in_one_folder_sort_by_name_unless_tagged_apart() {
++        let mut names = ["2.01 c", "1.10 b", "2.02 d", "1.02 a"];
++        names.sort_by(|a, b| natural(a, b));
++        assert_eq!(names, ["1.02 a", "1.10 b", "2.01 c", "2.02 d"]);
++        let one = Some(1);
++        assert!(!trusted(&[(None, one), (None, Some(2)), (None, one)]));
++        assert!(trusted(&[(one, one), (one, Some(2)), (Some(2), one)]));
++        assert!(!trusted(&[(None, one), (None, None)]));
 +    }
 +
 +    #[test]
@@ -4630,10 +4668,10 @@ index 03e192f..e4350ba 100644
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..cbe2397
+index 0000000..08cfa8c
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,634 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -5003,6 +5041,18 @@ index 0000000..cbe2397
 +    r.press(Btn::A);
 +    r.run(0.8);
 +    assert!(near(r.pitch(0.4), 330.0), "until it is asked to");
++}
++
++#[test]
++fn two_discs_in_a_folder_play_one_after_the_other() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.play("Two Discs");
++    for pitch in [330.0, 440.0, 550.0, 660.0] {
++        r.run(0.6);
++        assert!(near(r.pitch(0.3), pitch), "{pitch}: {}", r.pitch(0.3));
++        r.press(Btn::Right);
++    }
 +}
 +
 +#[test]
