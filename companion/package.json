@@ -1,0 +1,19 @@
+{
+  "name": "slot-companion",
+  "productName": "Slot Companion",
+  "version": "0.1.0",
+  "description": "Puts music, audiobooks, playlists, artwork and games on a card for Slot",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/core.test.js",
+    "smoke": "electron test/smoke.js",
+    "package": "electron-packager . \"Slot Companion\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=icon.ico --ignore=^/test --ignore=^/dev.js --ignore=^/dist"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.3"
+  }
+}

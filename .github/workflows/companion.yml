@@ -1,0 +1,47 @@
+# The Windows companion app, in companion/. It shares nothing with the port's
+# own build but the card's layout.
+name: Companion
+
+on:
+  push:
+    branches: [companion]
+    paths: ['companion/**', '.github/workflows/companion.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: companion
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - run: npm test
+      - name: Try the window
+        run: npm run smoke
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: companion-pictures
+          path: companion/smoke-*.png
+      - run: npm run package
+      - name: The packaged app starts and stays up
+        shell: pwsh
+        run: |
+          $app = Start-Process "dist/Slot Companion-win32-x64/Slot Companion.exe" -PassThru
+          Start-Sleep 12
+          $app.Refresh()
+          if ($app.HasExited) { throw "it closed with $($app.ExitCode)" }
+          "window: $($app.MainWindowTitle)"
+          if ($app.MainWindowTitle -ne 'Slot Companion') { throw 'there is no window' }
+          Stop-Process $app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: slot-companion
+          path: companion/dist/Slot Companion-win32-x64/
+          if-no-files-found: error
