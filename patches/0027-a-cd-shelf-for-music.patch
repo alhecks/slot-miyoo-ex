@@ -3,7 +3,7 @@ More shelves, for music.
 A feature rather than a port fix, and it changes the UI: up and down go from the
 game shelf to one of CDs, one for each folder of FLAC or MP3 files under `Music`,
 then to one of every song and each artist's, and one of the playlists in
-`Playlists`. Slot's own jump by letter gives up those buttons. A disc slides into
+`Playlists`, and one of the books in `Audiobooks`. Slot's own jump by letter gives up those buttons. A disc slides into
 the slot and plays over all the shelves until it is ejected or a game starts. A
 Carousels page turns any of them off, the games included.
 
@@ -13,6 +13,9 @@ feeds the ring slot already plays through, because MI_AO has one owner. Before a
 core opens it drops its threads and every texture: a GBA game leaves about 2 MB
 free on this device. With no game in the slot it gets the cases ready before they
 are asked for, and keeps what it read in `System/Cache/Music`.
+
+A book (MP3, FLAC or M4B) keeps its place and its speed in
+`Config/audiobooks.state`, and is read faster without its pitch going up.
 
 With the screen off `rest` stops drawing, turns the Mini Plus's panel off and caps
 the CPU, and the player and the sink work in fewer, bigger pieces. Upstream goes on
@@ -29,7 +32,7 @@ in place because unpacking it would cost more memory than a game leaves.
 
 `blit_turned` gains a fixed-point path for opaque textures, for the disc.
 diff --git a/Cargo.lock b/Cargo.lock
-index 39c1406..c777b8c 100644
+index 39c1406..c735e84 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -330,6 +330,12 @@ dependencies = [
@@ -142,7 +145,7 @@ index 39c1406..c777b8c 100644
   "fontdue",
   "png 0.17.16",
   "resvg",
-@@ -1998,6 +2045,78 @@ dependencies = [
+@@ -1998,6 +2045,104 @@ dependencies = [
   "siphasher",
  ]
  
@@ -155,7 +158,9 @@ index 39c1406..c777b8c 100644
 + "lazy_static",
 + "symphonia-bundle-flac",
 + "symphonia-bundle-mp3",
++ "symphonia-codec-aac",
 + "symphonia-core",
++ "symphonia-format-isomp4",
 + "symphonia-metadata",
 +]
 +
@@ -184,6 +189,17 @@ index 39c1406..c777b8c 100644
 +]
 +
 +[[package]]
++name = "symphonia-codec-aac"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4c263845aa86881416849c1729a54c7f55164f8b96111dba59de46849e73a790"
++dependencies = [
++ "lazy_static",
++ "log",
++ "symphonia-core",
++]
++
++[[package]]
 +name = "symphonia-core"
 +version = "0.5.5"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -194,6 +210,19 @@ index 39c1406..c777b8c 100644
 + "bytemuck",
 + "lazy_static",
 + "log",
++]
++
++[[package]]
++name = "symphonia-format-isomp4"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5"
++dependencies = [
++ "encoding_rs",
++ "log",
++ "symphonia-core",
++ "symphonia-metadata",
++ "symphonia-utils-xiph",
 +]
 +
 +[[package]]
@@ -222,14 +251,14 @@ index 39c1406..c777b8c 100644
  name = "syn"
  version = "2.0.119"
 diff --git a/Cargo.toml b/Cargo.toml
-index a4b43f8..4670188 100644
+index a4b43f8..a36dcf9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -10,6 +10,8 @@ license = "GPL-3.0-or-later"
  [workspace.dependencies]
  lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
  png = "0.17"
-+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3"] }
++symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "isomp4", "mp3"] }
 +jpeg-decoder = { version = "0.3", default-features = false }
  fontdue = "0.9"
  libloading = "0.8"
@@ -768,10 +797,10 @@ index 79f85e8..56e25e4 100644
  pub use stamp::{
      civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 diff --git a/crates/slot-store/src/slot_state.rs b/crates/slot-store/src/slot_state.rs
-index 30ce1d2..6d11d5a 100644
+index 30ce1d2..7082521 100644
 --- a/crates/slot-store/src/slot_state.rs
 +++ b/crates/slot-store/src/slot_state.rs
-@@ -60,6 +60,72 @@ impl Appearance {
+@@ -60,6 +60,75 @@ impl Appearance {
      }
  }
  
@@ -783,14 +812,16 @@ index 30ce1d2..6d11d5a 100644
 +    Cds,
 +    Songs,
 +    Playlists,
++    Audiobooks,
 +}
 +
 +impl Carousel {
-+    pub const ALL: [Carousel; 4] = [
++    pub const ALL: [Carousel; 5] = [
 +        Carousel::Games,
 +        Carousel::Cds,
 +        Carousel::Songs,
 +        Carousel::Playlists,
++        Carousel::Audiobooks,
 +    ];
 +
 +    pub fn key(self) -> &'static str {
@@ -799,6 +830,7 @@ index 30ce1d2..6d11d5a 100644
 +            Carousel::Cds => "cds",
 +            Carousel::Songs => "songs",
 +            Carousel::Playlists => "playlists",
++            Carousel::Audiobooks => "audiobooks",
 +        }
 +    }
 +}
@@ -844,7 +876,7 @@ index 30ce1d2..6d11d5a 100644
  #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
  pub enum WallpaperTint {
      #[default]
-@@ -224,6 +290,9 @@ pub struct SlotState {
+@@ -224,6 +293,9 @@ pub struct SlotState {
      pub wallpaper_tint: WallpaperTint,
      pub show_recents: bool,
      pub show_titles: bool,
@@ -854,7 +886,7 @@ index 30ce1d2..6d11d5a 100644
      pub left_stick_dpad: bool,
      pub lid_off_min: Option<u8>,
      pub bezel_gba: BezelPick,
-@@ -236,6 +305,25 @@ pub struct SlotState {
+@@ -236,6 +308,25 @@ pub struct SlotState {
  }
  
  impl SlotState {
@@ -880,7 +912,7 @@ index 30ce1d2..6d11d5a 100644
      pub fn gb_colors(&self) -> GbColors {
          match self.gb_palettes {
              true => GbColors::Palette(self.gb_palette),
-@@ -365,6 +453,9 @@ impl Default for SlotState {
+@@ -365,6 +456,9 @@ impl Default for SlotState {
              wallpaper_tint: WallpaperTint::Off,
              show_recents: false,
              show_titles: false,
@@ -890,7 +922,7 @@ index 30ce1d2..6d11d5a 100644
              left_stick_dpad: true,
              lid_off_min: None,
              bezel_gba: BezelPick::Ags102,
-@@ -460,6 +551,10 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
+@@ -460,6 +554,10 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
      text.push_str(&format!("wallpaper_tint={}\n", s.wallpaper_tint.key()));
      text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
      text.push_str(&format!("show_titles={}\n", s.show_titles as u8));
@@ -901,7 +933,7 @@ index 30ce1d2..6d11d5a 100644
      text.push_str(&format!("left_stick_dpad={}\n", s.left_stick_dpad as u8));
      text.push_str(&format!("auto_load={}\n", s.auto_load as u8));
      if let Some(min) = s.lid_off_min {
-@@ -514,6 +609,9 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -514,6 +612,9 @@ fn parse(text: &str) -> Option<SlotState> {
      let mut wallpaper_tint = None;
      let mut show_recents = None;
      let mut show_titles = None;
@@ -911,7 +943,7 @@ index 30ce1d2..6d11d5a 100644
      let mut left_stick_dpad = None;
      let mut lid_off_min = None;
      let mut bezel_gba = None;
-@@ -555,6 +653,12 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -555,6 +656,12 @@ fn parse(text: &str) -> Option<SlotState> {
              "wallpaper_tint" => wallpaper_tint = WallpaperTint::parse(value),
              "show_recents" => show_recents = flag(value),
              "show_titles" => show_titles = flag(value),
@@ -924,7 +956,7 @@ index 30ce1d2..6d11d5a 100644
              "left_stick_dpad" => left_stick_dpad = flag(value),
              "lid_off_min" => lid_off_min = value.parse().ok().filter(|m| LID_OFF_MIN.contains(m)),
              "bezel_gba" => bezel_gba = Some(BezelPick::parse(value)),
-@@ -607,6 +711,9 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -607,6 +714,9 @@ fn parse(text: &str) -> Option<SlotState> {
          wallpaper_tint: wallpaper_tint.unwrap_or(fallback.wallpaper_tint),
          show_recents: show_recents.unwrap_or(fallback.show_recents),
          show_titles: show_titles.unwrap_or(fallback.show_titles),
@@ -935,7 +967,7 @@ index 30ce1d2..6d11d5a 100644
          lid_off_min,
          bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
 diff --git a/crates/slot-store/tests/durability.rs b/crates/slot-store/tests/durability.rs
-index adf112b..781807c 100644
+index adf112b..ba1a0c2 100644
 --- a/crates/slot-store/tests/durability.rs
 +++ b/crates/slot-store/tests/durability.rs
 @@ -2,8 +2,9 @@ mod common;
@@ -971,9 +1003,9 @@ index adf112b..781807c 100644
 +    for c in Carousel::ALL {
 +        s.toggle_carousel(c);
 +    }
-+    assert_eq!(s.carousels(), [Carousel::Playlists]);
++    assert_eq!(s.carousels(), [Carousel::Audiobooks]);
 +    s.toggle_carousel(Carousel::Songs);
-+    assert_eq!(s.carousels(), [Carousel::Songs, Carousel::Playlists]);
++    assert_eq!(s.carousels(), [Carousel::Songs, Carousel::Audiobooks]);
 +}
 +
  #[test]
@@ -31664,7 +31696,7 @@ index 768e67a..014bb41 100644
  pub use sticker::{
      draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
 diff --git a/crates/slot-ui/src/quick_menu.rs b/crates/slot-ui/src/quick_menu.rs
-index c5e910f..915ba1b 100644
+index c5e910f..4d09133 100644
 --- a/crates/slot-ui/src/quick_menu.rs
 +++ b/crates/slot-ui/src/quick_menu.rs
 @@ -7,7 +7,7 @@ use crate::plate::{
@@ -31676,7 +31708,7 @@ index c5e910f..915ba1b 100644
  
  #[derive(Copy, Clone, PartialEq, Eq, Debug)]
  pub enum QuickRow {
-@@ -91,10 +91,17 @@ pub enum QuickRow {
+@@ -91,10 +91,18 @@ pub enum QuickRow {
      PlayBrightness,
      PlayBlueLight,
      AutoLoad,
@@ -31687,15 +31719,16 @@ index c5e910f..915ba1b 100644
 +    CarouselCds,
 +    CarouselSongs,
 +    CarouselPlaylists,
++    CarouselAudiobooks,
  }
  
  impl QuickRow {
 -    pub const ALL: [QuickRow; 80] = [
-+    pub const ALL: [QuickRow; 87] = [
++    pub const ALL: [QuickRow; 88] = [
          QuickRow::FastForward,
          QuickRow::FastForwardSound,
          QuickRow::Screen,
-@@ -175,26 +182,43 @@ impl QuickRow {
+@@ -175,26 +183,45 @@ impl QuickRow {
          QuickRow::PlayBrightness,
          QuickRow::PlayBlueLight,
          QuickRow::AutoLoad,
@@ -31706,6 +31739,7 @@ index c5e910f..915ba1b 100644
 +        QuickRow::CarouselCds,
 +        QuickRow::CarouselSongs,
 +        QuickRow::CarouselPlaylists,
++        QuickRow::CarouselAudiobooks,
      ];
  
 -    pub const MAIN: [QuickRow; 5] = [
@@ -31731,17 +31765,18 @@ index c5e910f..915ba1b 100644
          QuickRow::DateTime,
      ];
  
-+    pub const CAROUSELS: [QuickRow; 4] = [
++    pub const CAROUSELS: [QuickRow; 5] = [
 +        QuickRow::CarouselGames,
 +        QuickRow::CarouselCds,
 +        QuickRow::CarouselSongs,
 +        QuickRow::CarouselPlaylists,
++        QuickRow::CarouselAudiobooks,
 +    ];
 +
      pub const CONTROL_PAGES: [QuickRow; 3] = [
          QuickRow::ControlsShelf,
          QuickRow::Shortcuts,
-@@ -335,7 +359,10 @@ impl QuickRow {
+@@ -335,7 +362,10 @@ impl QuickRow {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
@@ -31752,7 +31787,7 @@ index c5e910f..915ba1b 100644
              QuickRow::ControlsShelf | QuickRow::Shortcuts | QuickRow::ControlsInGame => {
                  &QuickRow::CONTROL_PAGES
              }
-@@ -368,6 +395,7 @@ impl QuickRow {
+@@ -368,6 +398,7 @@ impl QuickRow {
              QuickRow::GameUp => Some(QuickRow::ControlsInGame),
              QuickRow::ScSave => Some(QuickRow::Shortcuts),
              QuickRow::Theme => Some(QuickRow::General),
@@ -31760,7 +31795,7 @@ index c5e910f..915ba1b 100644
              QuickRow::ControlsShelf => Some(QuickRow::Controls),
              QuickRow::ShelfPrev => Some(QuickRow::ControlsShelf),
              _ => None,
-@@ -403,6 +431,7 @@ impl QuickRow {
+@@ -403,6 +434,7 @@ impl QuickRow {
              QuickRow::PlayControls => Some(QuickRow::CONTROLS[0]),
              QuickRow::Shortcuts => Some(QuickRow::SHORTCUTS[0]),
              QuickRow::General => Some(QuickRow::GENERAL[0]),
@@ -31768,7 +31803,7 @@ index c5e910f..915ba1b 100644
              QuickRow::Controls => Some(QuickRow::CONTROL_PAGES[0]),
              QuickRow::ControlsShelf => Some(QuickRow::SHELF_KEYS[0]),
              QuickRow::ControlsInGame => Some(QuickRow::CONTROLS[0]),
-@@ -457,6 +486,13 @@ impl QuickRow {
+@@ -457,6 +489,14 @@ impl QuickRow {
              QuickRow::Wallpaper => "Wallpaper",
              QuickRow::Recents => "Recents",
              QuickRow::ShowTitles => "Game Titles",
@@ -31779,10 +31814,11 @@ index c5e910f..915ba1b 100644
 +            QuickRow::CarouselCds => "CDs",
 +            QuickRow::CarouselSongs => "Songs",
 +            QuickRow::CarouselPlaylists => "Playlists",
++            QuickRow::CarouselAudiobooks => "Audiobooks",
              QuickRow::WallpaperTint => "Wallpaper Tint",
              QuickRow::Resume => "Resume",
              QuickRow::States => "States",
-@@ -535,9 +571,20 @@ impl QuickRow {
+@@ -535,9 +575,21 @@ impl QuickRow {
                  | QuickRow::ScreenGbc
                  | QuickRow::ScreenGb
                  | QuickRow::ScreenGeneral
@@ -31796,6 +31832,7 @@ index c5e910f..915ba1b 100644
 +            QuickRow::CarouselCds => Carousel::Cds,
 +            QuickRow::CarouselSongs => Carousel::Songs,
 +            QuickRow::CarouselPlaylists => Carousel::Playlists,
++            QuickRow::CarouselAudiobooks => Carousel::Audiobooks,
 +            _ => return None,
 +        })
 +    }
@@ -31803,7 +31840,7 @@ index c5e910f..915ba1b 100644
      pub fn game_button(self) -> Option<GameButton> {
          Some(match self {
              QuickRow::GameUp => GameButton::Up,
-@@ -636,10 +683,13 @@ pub enum QuickValue {
+@@ -636,10 +688,13 @@ pub enum QuickValue {
      Level7,
      Level8,
      Level9,
@@ -31818,7 +31855,7 @@ index c5e910f..915ba1b 100644
          QuickValue::Speed2,
          QuickValue::Speed3,
          QuickValue::Speed4,
-@@ -673,6 +723,9 @@ impl QuickValue {
+@@ -673,6 +728,9 @@ impl QuickValue {
          QuickValue::Level7,
          QuickValue::Level8,
          QuickValue::Level9,
@@ -31828,7 +31865,7 @@ index c5e910f..915ba1b 100644
      ];
  
      pub const LEVELS: [QuickValue; 10] = [
-@@ -736,6 +789,9 @@ impl QuickValue {
+@@ -736,6 +794,9 @@ impl QuickValue {
              QuickValue::Level7 => "7",
              QuickValue::Level8 => "8",
              QuickValue::Level9 => "9",
@@ -32088,7 +32125,7 @@ index 0000000..4c7f843
 +    assert_eq!(l.lines, ["RAIN 雨の歌 AGAIN"]);
 +}
 diff --git a/crates/slot-ui/tests/quick_menu.rs b/crates/slot-ui/tests/quick_menu.rs
-index 426d905..81830d7 100644
+index 426d905..3f4bb1c 100644
 --- a/crates/slot-ui/tests/quick_menu.rs
 +++ b/crates/slot-ui/tests/quick_menu.rs
 @@ -80,7 +80,14 @@ fn the_fast_forward_row_offers_off_and_the_four_ceilings_the_card_can_hold() {
@@ -32119,7 +32156,7 @@ index 426d905..81830d7 100644
      );
 +    assert_eq!(
 +        QuickRow::CAROUSELS.map(QuickRow::label),
-+        ["Games", "CDs", "Songs", "Playlists"]
++        ["Games", "CDs", "Songs", "Playlists", "Audiobooks"]
 +    );
      assert_eq!(
          QuickRow::CONTROL_PAGES.map(QuickRow::label),
@@ -33398,7 +33435,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..c3ac335 100644
+index 1514809..e66c94b 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
 @@ -7,9 +7,9 @@ use slot_input::{Action, Btn, RawEvent, MENU_DOUBLE_TAP_MS, MUTE_CHORD_MS};
@@ -33450,7 +33487,7 @@ index 1514809..c3ac335 100644
      fn utc_secs(&self) -> i64 {
          self.power.as_ref().map_or_else(system_secs, |p| p.now())
      }
-@@ -989,6 +1011,23 @@ impl App {
+@@ -989,6 +1011,24 @@ impl App {
              } else {
                  QuickValue::Hide
              }),
@@ -33468,13 +33505,14 @@ index 1514809..c3ac335 100644
 +            QuickRow::CarouselGames
 +            | QuickRow::CarouselCds
 +            | QuickRow::CarouselSongs
-+            | QuickRow::CarouselPlaylists => row
++            | QuickRow::CarouselPlaylists
++            | QuickRow::CarouselAudiobooks => row
 +                .carousel()
 +                .map(|c| QuickValue::flag(self.state.carousels().contains(&c))),
              QuickRow::WallpaperTint => Some(match self.state.wallpaper_tint {
                  WallpaperTint::Off => QuickValue::Off,
                  WallpaperTint::Low => QuickValue::Low,
-@@ -1005,6 +1044,7 @@ impl App {
+@@ -1005,6 +1045,7 @@ impl App {
              }),
              QuickRow::DateTime
              | QuickRow::About
@@ -33482,7 +33520,7 @@ index 1514809..c3ac335 100644
              | QuickRow::Screen
              | QuickRow::Game
              | QuickRow::Wallpaper
-@@ -1155,6 +1195,18 @@ impl App {
+@@ -1155,6 +1196,18 @@ impl App {
          self.root().map(crate::wallpaper::list).unwrap_or_default()
      }
  
@@ -33501,7 +33539,7 @@ index 1514809..c3ac335 100644
      pub fn wallpaper(&self) -> WallpaperPick {
          self.state.wallpaper.clone()
      }
-@@ -1269,6 +1321,9 @@ impl App {
+@@ -1269,6 +1322,9 @@ impl App {
          if !self.framed_panel() {
              hidden.push(QuickRow::GbaBezel);
          }
@@ -33511,7 +33549,7 @@ index 1514809..c3ac335 100644
          if !self.left_stick {
              hidden.push(QuickRow::LeftStick);
          }
-@@ -1720,6 +1775,96 @@ impl App {
+@@ -1720,6 +1776,96 @@ impl App {
          )
      }
  
@@ -33608,7 +33646,7 @@ index 1514809..c3ac335 100644
      pub fn input_context(&self) -> slot_input::Context {
          let overlaid = self.game_menu_open()
              || self.in_game_menu().is_some()
-@@ -2048,7 +2193,12 @@ impl App {
+@@ -2048,7 +2194,12 @@ impl App {
          self.headphones = power.headphones();
          self.hud.set_headphones(self.headphones);
          let secs = power.now();
@@ -33622,7 +33660,7 @@ index 1514809..c3ac335 100644
              self.phase = clock_screen(secs, 0, false);
          }
          self.copy_card_log(&power);
-@@ -2461,14 +2611,16 @@ impl App {
+@@ -2461,14 +2612,16 @@ impl App {
                      self.open_core_picker()
                  }
                  _ if self.core_picker.is_some() => self.core_picker_input(action),
@@ -33645,7 +33683,7 @@ index 1514809..c3ac335 100644
                  }
                  Action::QuickMenu => self.open_quick_menu(),
                  Action::GbaDown(Btn::A) => self.play_held = Some(now),
-@@ -2650,6 +2802,7 @@ impl App {
+@@ -2650,6 +2803,7 @@ impl App {
              | QuickRow::ScreenGb
              | QuickRow::Shortcuts
              | QuickRow::General
@@ -33653,7 +33691,7 @@ index 1514809..c3ac335 100644
              | QuickRow::Controls
              | QuickRow::ControlsShelf
              | QuickRow::ControlsInGame => {
-@@ -2680,6 +2833,12 @@ impl App {
+@@ -2680,6 +2834,13 @@ impl App {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
@@ -33663,10 +33701,11 @@ index 1514809..c3ac335 100644
 +            | QuickRow::CarouselCds
 +            | QuickRow::CarouselSongs
 +            | QuickRow::CarouselPlaylists
++            | QuickRow::CarouselAudiobooks
              | QuickRow::Wallpaper
              | QuickRow::WallpaperTint
              | QuickRow::Resume
-@@ -2851,7 +3010,22 @@ impl App {
+@@ -2851,7 +3012,23 @@ impl App {
              QuickRow::Rewind => s.rewind = !s.rewind,
              QuickRow::Theme => s.appearance = s.appearance.toggle(),
              QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
@@ -33679,7 +33718,8 @@ index 1514809..c3ac335 100644
 +            QuickRow::CarouselGames
 +            | QuickRow::CarouselCds
 +            | QuickRow::CarouselSongs
-+            | QuickRow::CarouselPlaylists => {
++            | QuickRow::CarouselPlaylists
++            | QuickRow::CarouselAudiobooks => {
 +                if let Some(c) = row.carousel() {
 +                    s.toggle_carousel(c);
 +                }
@@ -33689,7 +33729,7 @@ index 1514809..c3ac335 100644
              | QuickRow::Brightness
              | QuickRow::BlueLight
              | QuickRow::PlayBrightness
-@@ -3188,7 +3362,11 @@ impl App {
+@@ -3188,7 +3365,11 @@ impl App {
          let next = match &mut self.phase {
              Phase::Shelf => {
                  let shelf = &mut self.shelves[at].1;
@@ -33701,7 +33741,7 @@ index 1514809..c3ac335 100644
                  shelf.update(dt);
                  None
              }
-@@ -3493,7 +3671,12 @@ impl App {
+@@ -3493,7 +3674,12 @@ impl App {
                  (false, _) => Toast::CardUnwritable,
              });
          if self.now() >= self.battery_at {
@@ -33715,7 +33755,7 @@ index 1514809..c3ac335 100644
              self.battery = self.power.as_ref().and_then(|p| p.battery());
              if let Some(b) = self.battery {
                  self.on_battery(b);
-@@ -5203,6 +5386,7 @@ impl App {
+@@ -5203,6 +5389,7 @@ impl App {
  
      fn autosave(&mut self) {
          self.autosave_at = self.now() + AUTOSAVE_MS;
@@ -33723,7 +33763,7 @@ index 1514809..c3ac335 100644
          self.settle_saves();
          let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
          else {
-@@ -5240,6 +5424,7 @@ impl App {
+@@ -5240,6 +5427,7 @@ impl App {
      }
  
      pub fn flush_resume(&mut self) {
@@ -34144,12 +34184,515 @@ index 82029ca..e843036 100644
  pub mod rewind;
  pub mod root;
  pub mod session;
+diff --git a/crates/slot/src/music/books.rs b/crates/slot/src/music/books.rs
+new file mode 100644
+index 0000000..df33a24
+--- /dev/null
++++ b/crates/slot/src/music/books.rs
+@@ -0,0 +1,497 @@
++//! The audiobooks on the card, and the place kept in each. A book is one file in
++//! `Audiobooks`, or a folder of them, which may be in a folder for its author.
++
++use std::collections::HashSet;
++use std::fs::File;
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use super::cache::Cache;
++use super::cover::Cover;
++use super::library::{self, file_name, has_ext, natural, Detail, Disc, Tags, Track};
++use super::m4b::{self, Chapter};
++use super::player::Start;
++
++pub const DIR: &str = "Audiobooks";
++
++/// Beside slot's own settings and not in its cache: these cannot be made again.
++const PLACES: &str = "Config/audiobooks.state";
++
++/// `Audiobooks/Author/Series/Book` and no further.
++const DEPTH: usize = 3;
++
++const SOUND: [&str; 4] = ["m4b", "m4a", "mp3", "flac"];
++/// One of these is most often a whole book.
++const WHOLE: [&str; 1] = ["m4b"];
++const MP4: [&str; 3] = ["m4b", "m4a", "mp4"];
++const PARTS: [&str; 4] = ["part", "disc", "disk", "cd"];
++
++/// As a percentage, in the order SELECT goes through them.
++const SPEEDS: [u32; 8] = [100, 120, 150, 180, 200, 250, 300, 350];
++
++/// A file this long with no chapters of its own gets somewhere to jump to.
++const LONG_S: u32 = 60 * 60;
++const MARK_S: u32 = 10 * 60;
++
++pub fn faster(speed: u32) -> u32 {
++    let next = SPEEDS.iter().find(|s| **s > speed);
++    *next.unwrap_or(&SPEEDS[0])
++}
++
++pub fn speed_name(speed: u32) -> String {
++    match speed % 100 {
++        0 => format!("{}x", speed / 100),
++        _ => format!("{}.{}x", speed / 100, speed % 100 / 10),
++    }
++}
++
++pub fn is_mp4(path: &Path) -> bool {
++    has_ext(path, &MP4)
++}
++
++pub fn scan(root: &Path) -> Vec<Disc> {
++    let mut found = Vec::new();
++    walk(&root.join(DIR), 0, &mut found);
++    found.sort_by(|a, b| natural(&a.name, &b.name));
++    found
++}
++
++fn listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
++    let (mut files, mut dirs) = (Vec::new(), Vec::new());
++    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
++        let path = entry.path();
++        if file_name(&path).starts_with('.') {
++            continue;
++        }
++        if entry.file_type().is_ok_and(|t| t.is_dir()) {
++            dirs.push(path);
++        } else if has_ext(&path, &SOUND) {
++            files.push(path);
++        }
++    }
++    for list in [&mut files, &mut dirs] {
++        list.sort_by(|a, b| natural(&file_name(a), &file_name(b)));
++    }
++    (files, dirs)
++}
++
++fn walk(dir: &Path, depth: usize, found: &mut Vec<Disc>) {
++    let (files, dirs) = listing(dir);
++    let (whole, mut parts): (Vec<_>, Vec<_>) = files
++        .into_iter()
++        .partition(|f| depth == 0 || has_ext(f, &WHOLE));
++    for sub in dirs {
++        if depth > 0 && without_part(&file_name(&sub)).is_some_and(|n| n.is_empty()) {
++            parts.extend(listing(&sub).0);
++        } else if depth < DEPTH {
++            walk(&sub, depth + 1, found);
++        }
++    }
++    let mut books: Vec<(String, Vec<PathBuf>)> = Vec::new();
++    for file in whole {
++        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
++        let name = without_part(&stem).unwrap_or_else(|| stem.to_lowercase());
++        match books.iter_mut().find(|(n, _)| *n == name) {
++            Some((_, songs)) => songs.push(file),
++            None => books.push((name, vec![file])),
++        }
++    }
++    // A folder with one book in it is the book, and a picture there its cover.
++    let alone = depth > 0 && books.len() + usize::from(!parts.is_empty()) == 1;
++    for (_, songs) in books {
++        let stem = songs[0].file_stem().unwrap_or_default();
++        found.push(Disc {
++            name: stem.to_string_lossy().into_owned(),
++            dir: match alone {
++                true => dir.to_path_buf(),
++                false => songs[0].clone(),
++            },
++            songs,
++            loose: false,
++        });
++    }
++    if !parts.is_empty() {
++        found.push(Disc {
++            name: file_name(dir),
++            dir: dir.to_path_buf(),
++            songs: parts,
++            loose: false,
++        });
++    }
++}
++
++/// `Dune - Part 2` without the part, in small letters and with its other
++/// punctuation gone. `None` for a name with no part in it.
++fn without_part(name: &str) -> Option<String> {
++    let low = name.to_lowercase();
++    let words: Vec<&str> = low
++        .split(|c: char| !c.is_alphanumeric())
++        .filter(|w| !w.is_empty())
++        .collect();
++    let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
++    let (mut rest, mut i, mut had) = (Vec::new(), 0, false);
++    while i < words.len() {
++        let after = PARTS.iter().find_map(|p| words[i].strip_prefix(p));
++        let apart = after == Some("") && words.get(i + 1).is_some_and(|w| number(w));
++        if apart || after.is_some_and(number) {
++            had = true;
++            i += 1 + usize::from(apart);
++        } else {
++            rest.push(words[i]);
++            i += 1;
++        }
++    }
++    had.then(|| rest.join(" "))
++}
++
++/// What a book is known by, which is where it is.
++pub fn id(root: &Path, disc: &Disc) -> String {
++    under(root, &disc.dir)
++}
++
++fn under(root: &Path, path: &Path) -> String {
++    let path = path.strip_prefix(root.join(DIR)).unwrap_or(path);
++    path.to_string_lossy().into_owned()
++}
++
++/// As `library::detail`, with a book's chapters for its songs.
++pub fn detail(root: &Path, disc: &Disc, stop: &dyn Fn() -> bool) -> Option<Detail> {
++    let pictures = match disc.dir.is_dir() {
++        true => library::pictures(&disc.dir),
++        false => library::pictures_beside(&disc.dir),
++    };
++    let book = Some(id(root, disc));
++    let cache = Cache::of(root, disc, &pictures);
++    if let Some(kept) = cache.load(disc) {
++        return Some(Detail { book, ..kept });
++    }
++    let mut art = library::folder_art(&pictures);
++    let mut read: Vec<(Tags, &Path)> = Vec::new();
++    for path in &disc.songs {
++        if stop() {
++            return None;
++        }
++        let mut tags = library::tags(path, art.is_none());
++        if let Some(bytes) = tags.art.take() {
++            art = Cover::decode(&bytes);
++        }
++        read.push((tags, path));
++    }
++    let places: Vec<_> = read.iter().map(|(t, _)| (t.disc, t.number)).collect();
++    if library::trusted(&places) {
++        read.sort_by_key(|(t, _)| (t.disc.unwrap_or(1), t.number));
++    }
++    let first = |f: fn(&Tags) -> Option<&String>| read.iter().find_map(|(t, _)| f(t)).cloned();
++    let title = first(|t| t.album.as_ref())
++        .or_else(|| first(|t| t.title.as_ref()).filter(|_| read.len() == 1))
++        .unwrap_or_else(|| disc.name.clone());
++    let artist = first(|t| t.album_artist.as_ref())
++        .or_else(|| first(|t| t.artist.as_ref()))
++        .unwrap_or_default();
++
++    // Every file is often called just what the book is.
++    let titles: HashSet<_> = read.iter().map(|(t, _)| &t.title).collect();
++    let titled = titles.len() == read.len();
++    let mut tracks = Vec::new();
++    for (tags, path) in &read {
++        let mut chapters = match is_mp4(path) {
++            true => File::open(path).map_or_else(|_| Vec::new(), |mut f| m4b::chapters(&mut f)),
++            false => Vec::new(),
++        };
++        if chapters.is_empty() && read.len() == 1 {
++            chapters = marks(tags.secs.unwrap_or(0));
++        }
++        if let Some(secs) = tags.secs {
++            chapters.retain(|c| c.ms / 1000 < secs || c.ms == 0);
++        }
++        if chapters.len() < 2 {
++            let own = tags.title.clone().filter(|_| titled);
++            chapters = vec![Chapter {
++                ms: 0,
++                title: own.unwrap_or_else(|| library::title_from(path)),
++            }];
++        }
++        for (i, c) in chapters.iter().enumerate() {
++            let end = match chapters.get(i + 1) {
++                Some(next) => Some(next.ms),
++                None => tags.secs.map(|s| s * 1000),
++            };
++            tracks.push(Arc::new(Track {
++                path: path.to_path_buf(),
++                title: c.title.trim().to_string(),
++                secs: end.map(|e| e.saturating_sub(c.ms) / 1000).filter(|s| *s > 0),
++                artist: artist.clone(),
++                album: title.clone(),
++                by: artist.clone(),
++                start: c.ms,
++            }));
++        }
++    }
++    let sound = read.iter().all(|(t, _)| t.opened);
++    let detail = Detail {
++        cover: Arc::new(art.unwrap_or_else(|| Cover::blank(&title))),
++        title,
++        artist,
++        tracks,
++        mix: false,
++        book,
++    };
++    if sound {
++        cache.save(disc, &detail);
++    }
++    Some(detail)
++}
++
++fn marks(secs: u32) -> Vec<Chapter> {
++    if secs < LONG_S {
++        return Vec::new();
++    }
++    (0..secs.div_ceil(MARK_S))
++        .map(|i| Chapter {
++            ms: i * MARK_S * 1000,
++            title: super::clock(i * MARK_S),
++        })
++        .collect()
++}
++
++#[derive(Clone, PartialEq, Eq, Debug)]
++pub struct Kept {
++    pub id: String,
++    /// The file and how far into it, rather than the chapter, which a better set
++    /// of tags would change.
++    file: String,
++    ms: u32,
++    /// The same place in bytes, for a file that has no way to look it up.
++    byte: u32,
++    speed: u32,
++}
++
++/// Every book started, the last one listened to first. One stays when its book
++/// is taken off the card, in case the book comes back.
++#[derive(Default)]
++pub struct Places {
++    root: PathBuf,
++    kept: Vec<Kept>,
++}
++
++impl Places {
++    pub fn load(root: &Path) -> Places {
++        let text = std::fs::read(root.join(PLACES)).unwrap_or_default();
++        let text = String::from_utf8_lossy(&text);
++        Places {
++            root: root.to_path_buf(),
++            kept: text.lines().filter_map(read).collect(),
++        }
++    }
++
++    pub fn last(&self) -> Option<&str> {
++        self.kept.first().map(|k| k.id.as_str())
++    }
++
++    /// Where to start a book from.
++    pub fn start(&self, detail: &Detail) -> Start {
++        let id = detail.book.as_deref();
++        let Some(k) = self.kept.iter().find(|k| Some(k.id.as_str()) == id) else {
++            return Start::default();
++        };
++        let here = |t: &Arc<Track>| t.start <= k.ms && under(&self.root, &t.path) == k.file;
++        let found = detail.tracks.iter().rposition(here);
++        let found = found.map(|track| Start {
++            track,
++            ms: k.ms - detail.tracks[track].start,
++            byte: k.byte,
++            speed: k.speed,
++        });
++        found.unwrap_or(Start {
++            speed: k.speed,
++            ..Start::default()
++        })
++    }
++
++    pub fn keep(&mut self, detail: &Detail, at: Start) {
++        let (Some(id), Some(track)) = (&detail.book, detail.tracks.get(at.track)) else {
++            return;
++        };
++        let now = Kept {
++            id: id.clone(),
++            file: under(&self.root, &track.path),
++            ms: track.start + at.ms,
++            byte: at.byte,
++            speed: at.speed,
++        };
++        if self.kept.first() == Some(&now) {
++            return;
++        }
++        self.kept.retain(|k| k.id != now.id);
++        self.kept.insert(0, now);
++        let text: String = self.kept.iter().map(written).collect();
++        let path = self.root.join(PLACES);
++        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
++        if let Err(e) = made.and_then(|()| slot_store::atomic_write(&path, text.as_bytes())) {
++            eprintln!("slot: music: keeping a place: {e}");
++        }
++    }
++}
++
++fn written(k: &Kept) -> String {
++    let Kept { ms, byte, speed, .. } = k;
++    format!("{speed}\t{ms}\t{byte}\t{}\t{}\n", k.id, k.file)
++}
++
++fn read(line: &str) -> Option<Kept> {
++    let mut parts = line.split('\t');
++    let mut number = || parts.next()?.parse::<u32>().ok();
++    let (speed, ms, byte) = (number()?, number()?, number()?);
++    Some(Kept {
++        speed: speed.clamp(SPEEDS[0], SPEEDS[SPEEDS.len() - 1]),
++        ms,
++        byte,
++        id: parts.next()?.to_string(),
++        file: parts.next()?.to_string(),
++    })
++}
++
++/// How much of a book is behind, as a percentage.
++pub fn behind(detail: &Detail, at: Start) -> u32 {
++    let secs = |tracks: &[Arc<Track>]| -> u64 {
++        tracks.iter().map(|t| u64::from(t.secs.unwrap_or(0))).sum()
++    };
++    let all = secs(&detail.tracks).max(1);
++    let before = secs(&detail.tracks[..at.track.min(detail.tracks.len())]);
++    ((before + u64::from(at.ms / 1000)) * 100 / all).min(100) as u32
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_book_is_a_file_or_a_folder() {
++        let root = tempfile::tempdir().expect("temp dir");
++        for p in [
++            "Alone.m4b",
++            "Alone Too.mp3",
++            "Split - Part 1.m4b",
++            "Split - Part 2.m4b",
++            "Chapters/02 b.mp3",
++            "Chapters/10 c.mp3",
++            "Chapters/cover.jpg",
++            "Ann Author/First.m4b",
++            "Ann Author/Second.m4b",
++            "Ann Author/Third/Third.m4b",
++            "Ann Author/Discs/CD 1/1.mp3",
++            "Ann Author/Discs/CD 2/1.mp3",
++            "Empty/notes.txt",
++        ] {
++            let p = root.path().join(DIR).join(p);
++            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
++            std::fs::write(p, b"x").expect("write");
++        }
++        let found = scan(root.path());
++        let found: Vec<_> = found
++            .iter()
++            .map(|d| (d.name.as_str(), id(root.path(), d), d.songs.len()))
++            .collect();
++        let want = [
++            ("Alone", "Alone.m4b", 1),
++            ("Alone Too", "Alone Too.mp3", 1),
++            ("Chapters", "Chapters", 2),
++            ("Discs", "Ann Author/Discs", 2),
++            ("First", "Ann Author/First.m4b", 1),
++            ("Second", "Ann Author/Second.m4b", 1),
++            ("Split - Part 1", "Split - Part 1.m4b", 2),
++            ("Third", "Ann Author/Third", 1),
++        ];
++        let want = want.map(|(name, id, n)| (name, id.to_string(), n));
++        assert_eq!(found, want);
++    }
++
++    #[test]
++    fn a_part_is_a_word_and_a_number() {
++        let w = |s: &str| without_part(s);
++        assert_eq!(w("Dune - Part 2").as_deref(), Some("dune"));
++        assert_eq!(w("CD1").as_deref(), Some(""));
++        assert_eq!(w("Disc 02").as_deref(), Some(""));
++        assert_eq!(w("Mistborn 2"), None);
++        assert_eq!(w("A Part of Me"), None);
++        assert_eq!(w("Party 2"), None);
++    }
++
++    fn book(root: &Path) -> Detail {
++        let track = |file: &str, start: u32, secs: u32| {
++            Arc::new(Track {
++                path: root.join(DIR).join(file),
++                title: String::new(),
++                secs: Some(secs),
++                artist: String::new(),
++                album: String::new(),
++                by: String::new(),
++                start,
++            })
++        };
++        Detail {
++            title: "Book".into(),
++            artist: String::new(),
++            tracks: vec![
++                track("B/1.m4b", 0, 60),
++                track("B/1.m4b", 60_000, 40),
++                track("B/2.m4b", 0, 100),
++            ],
++            cover: Arc::default(),
++            mix: false,
++            book: Some("B".into()),
++        }
++    }
++
++    #[test]
++    fn a_place_is_kept_on_the_card() {
++        let root = tempfile::tempdir().expect("temp dir");
++        let detail = book(root.path());
++        let mut places = Places::load(root.path());
++        assert_eq!(places.start(&detail), Start::default());
++        let at = Start {
++            track: 1,
++            ms: 5_250,
++            byte: 99,
++            speed: 180,
++        };
++        places.keep(&detail, at);
++        let other = Detail {
++            book: Some("Other".into()),
++            ..book(root.path())
++        };
++        places.keep(&other, Start::default());
++
++        let again = Places::load(root.path());
++        assert_eq!(again.last(), Some("Other"));
++        assert_eq!(again.start(&detail), at);
++        assert_eq!(behind(&detail, at), 32);
++
++        // Its chapters went, and the place did not.
++        let mut whole = book(root.path());
++        whole.tracks.remove(1);
++        let now = again.start(&whole);
++        assert_eq!((now.track, now.ms, now.speed), (0, 65_250, 180));
++    }
++
++    #[test]
++    fn speeds_go_round() {
++        let mut speed = 100;
++        let mut names = Vec::new();
++        for _ in 0..SPEEDS.len() {
++            names.push(speed_name(speed));
++            speed = faster(speed);
++        }
++        assert_eq!(speed, 100);
++        assert_eq!(names, ["1x", "1.2x", "1.5x", "1.8x", "2x", "2.5x", "3x", "3.5x"]);
++    }
++
++    #[test]
++    fn a_long_file_gets_marks() {
++        assert!(marks(3_000).is_empty());
++        let long = marks(3_700);
++        assert_eq!(long.len(), 7);
++        assert_eq!(long[6].title, "1:00:00");
++        assert_eq!(long[6].ms, 3_600_000);
++    }
++}
 diff --git a/crates/slot/src/music/cache.rs b/crates/slot/src/music/cache.rs
 new file mode 100644
-index 0000000..386c54e
+index 0000000..6c331a9
 --- /dev/null
 +++ b/crates/slot/src/music/cache.rs
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,262 @@
 +//! What a disc's folder boiled down to, kept on the card. Without it every
 +//! start-up opens every song for its tags and shrinks every cover again.
 +
@@ -34219,7 +34762,9 @@ index 0000000..386c54e
 +        for _ in 0..count {
 +            let text = line(&mut file)?;
 +            let mut parts = text.splitn(6, '\t');
-+            let song: usize = parts.next()?.parse().ok()?;
++            let song = parts.next()?;
++            let (song, start) = song.split_once('@').unwrap_or((song, "0"));
++            let song: usize = song.parse().ok()?;
 +            let secs = parts.next()?.parse().ok();
 +            let mut next = || parts.next().map(str::to_string);
 +            tracks.push(Arc::new(Track {
@@ -34229,6 +34774,7 @@ index 0000000..386c54e
 +                album: next()?,
 +                by: next()?,
 +                title: next()?,
++                start: start.parse().ok()?,
 +            }));
 +        }
 +        let head = Detail {
@@ -34237,6 +34783,7 @@ index 0000000..386c54e
 +            tracks,
 +            cover: Arc::default(),
 +            mix: false,
++            book: None,
 +        };
 +        Some((file, head))
 +    }
@@ -34253,6 +34800,10 @@ index 0000000..386c54e
 +            let Some(song) = disc.songs.iter().position(|s| *s == t.path) else {
 +                return;
 +            };
++            let song = match t.start {
++                0 => song.to_string(),
++                start => format!("{song}@{start}"),
++            };
 +            let secs = t.secs.map_or_else(|| "-".to_string(), |s| s.to_string());
 +            let words = [&t.artist, &t.album, &t.by, &t.title].map(|s| flat(s));
 +            text.push_str(&format!("{song}\t{secs}\t{}\n", words.join("\t")));
@@ -34267,11 +34818,11 @@ index 0000000..386c54e
 +}
 +
 +/// Drops what was kept for discs that are no longer on the card.
-+pub fn prune(root: &Path, discs: &[Disc]) {
++pub fn prune<'a>(root: &Path, discs: impl IntoIterator<Item = &'a Disc>) {
 +    let Ok(entries) = std::fs::read_dir(root.join(DIR)) else {
 +        return;
 +    };
-+    let names: Vec<String> = discs.iter().map(name).collect();
++    let names: Vec<String> = discs.into_iter().map(name).collect();
 +    for entry in entries.flatten() {
 +        if !names.iter().any(|n| entry.file_name() == n.as_str()) {
 +            let _ = std::fs::remove_file(entry.path());
@@ -34330,6 +34881,7 @@ index 0000000..386c54e
 +                artist: "Ann & Bob".into(),
 +                album: String::new(),
 +                by: "Ann".into(),
++                start: i as u32 * 1_500,
 +            })
 +        };
 +        Detail {
@@ -34338,6 +34890,7 @@ index 0000000..386c54e
 +            tracks: vec![track(1, "B\tside", Some(61)), track(0, "", None)],
 +            cover: Arc::new(Cover::blank("One")),
 +            mix: false,
++            book: None,
 +        }
 +    }
 +
@@ -34355,6 +34908,7 @@ index 0000000..386c54e
 +        assert_eq!(now.tracks[0].title, "B side");
 +        assert_eq!(now.tracks[0].path, disc.songs[1]);
 +        assert_eq!((now.tracks[0].secs, now.tracks[1].secs), (Some(61), None));
++        assert_eq!((now.tracks[0].start, now.tracks[1].start), (1_500, 0));
 +        assert_eq!(now.tracks[0].artist, "Ann & Bob");
 +        assert_eq!(
 +            (now.tracks[0].album.as_str(), now.tracks[0].by.as_str()),
@@ -34395,9 +34949,9 @@ index 0000000..386c54e
 +        let disc = disc(root.path());
 +        let cache = Cache::of(root.path(), &disc, &[]);
 +        cache.save(&disc, &detail(&disc));
-+        prune(root.path(), std::slice::from_ref(&disc));
++        prune(root.path(), [&disc]);
 +        assert!(cache.load(&disc).is_some());
-+        prune(root.path(), &[]);
++        prune(root.path(), []);
 +        assert!(cache.load(&disc).is_none());
 +    }
 +}
@@ -34929,10 +35483,10 @@ index 0000000..3f9b2ac
 +}
 diff --git a/crates/slot/src/music/index.rs b/crates/slot/src/music/index.rs
 new file mode 100644
-index 0000000..c9bb40c
+index 0000000..aec687e
 --- /dev/null
 +++ b/crates/slot/src/music/index.rs
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,347 @@
 +//! Every song on the card, and the two shelves made out of them: all of them and
 +//! then each artist's, and the playlists.
 +//!
@@ -35137,6 +35691,7 @@ index 0000000..c9bb40c
 +            tracks: songs().map(|s| s.track.clone()).collect(),
 +            cover,
 +            mix: true,
++            book: None,
 +        })
 +    }
 +}
@@ -35240,6 +35795,7 @@ index 0000000..c9bb40c
 +            artist: by.into(),
 +            album: album.into(),
 +            by: by.into(),
++            start: 0,
 +        })
 +    }
 +
@@ -35280,10 +35836,10 @@ index 0000000..c9bb40c
 +}
 diff --git a/crates/slot/src/music/library.rs b/crates/slot/src/music/library.rs
 new file mode 100644
-index 0000000..1d38eac
+index 0000000..5855886
 --- /dev/null
 +++ b/crates/slot/src/music/library.rs
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,521 @@
 +//! The CDs on the card. Any folder under `Music` that holds songs is one disc,
 +//! but for `Music` itself and `Music/Singles`, whose songs belong to none.
 +
@@ -35299,8 +35855,10 @@ index 0000000..1d38eac
 +use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
 +use symphonia::core::probe::{Hint, ProbeResult};
 +
++use super::books;
 +use super::cache::Cache;
 +use super::cover::Cover;
++use super::m4b::Source;
 +
 +pub const DIR: &str = "Music";
 +
@@ -35333,6 +35891,8 @@ index 0000000..1d38eac
 +    /// Whose songs it is among: the album's artist, so a guest on one song does
 +    /// not get a case of their own.
 +    pub by: String,
++    /// How far into the file it begins, in ms, for a chapter of a book.
++    pub start: u32,
 +}
 +
 +#[derive(Clone)]
@@ -35343,6 +35903,8 @@ index 0000000..1d38eac
 +    pub cover: Arc<Cover>,
 +    /// Songs from all over, which each have an artist and an album to show.
 +    pub mix: bool,
++    /// What a book is known by, which is what makes this one.
++    pub book: Option<String>,
 +}
 +
 +impl Detail {
@@ -35409,8 +35971,12 @@ index 0000000..1d38eac
 +
 +/// A picture beside `path` with the same name.
 +pub fn named_art(path: &Path) -> Option<Cover> {
++    folder_art(&pictures_beside(path))
++}
++
++pub fn pictures_beside(path: &Path) -> Vec<PathBuf> {
 +    let beside = ART.iter().map(|ext| path.with_extension(ext));
-+    folder_art(&beside.filter(|p| p.is_file()).collect::<Vec<_>>())
++    beside.filter(|p| p.is_file()).collect()
 +}
 +
 +/// Everything the shelf and the player show for a disc. The first time, that
@@ -35439,6 +36005,7 @@ index 0000000..1d38eac
 +            artist: tags.artist.clone().unwrap_or_default(),
 +            album: tags.album.clone().unwrap_or_default(),
 +            by: filed_under(&tags),
++            start: 0,
 +        };
 +        read.push((tags, track));
 +    }
@@ -35460,6 +36027,7 @@ index 0000000..1d38eac
 +        tracks: read.into_iter().map(|(_, t)| Arc::new(t)).collect(),
 +        cover: Arc::new(cover),
 +        mix: false,
++        book: None,
 +    };
 +    if sound {
 +        cache.save(disc, &detail);
@@ -35483,7 +36051,7 @@ index 0000000..1d38eac
 +/// Whether the tags' disc and track numbers give an order. Half a set of them
 +/// sorts worse than the file names do, and so does a set with two track ones,
 +/// which is two discs whose tags do not say which is which.
-+fn trusted(places: &[(Option<u32>, Option<u32>)]) -> bool {
++pub fn trusted(places: &[(Option<u32>, Option<u32>)]) -> bool {
 +    let mut seen = HashSet::new();
 +    places
 +        .iter()
@@ -35491,7 +36059,7 @@ index 0000000..1d38eac
 +}
 +
 +/// The likeliest cover first.
-+fn pictures(dir: &Path) -> Vec<PathBuf> {
++pub fn pictures(dir: &Path) -> Vec<PathBuf> {
 +    let mut found: Vec<(usize, PathBuf)> = std::fs::read_dir(dir)
 +        .into_iter()
 +        .flatten()
@@ -35509,7 +36077,7 @@ index 0000000..1d38eac
 +    found.into_iter().map(|(_, path)| path).collect()
 +}
 +
-+fn folder_art(pictures: &[PathBuf]) -> Option<Cover> {
++pub fn folder_art(pictures: &[PathBuf]) -> Option<Cover> {
 +    pictures.iter().find_map(|path| {
 +        if std::fs::metadata(path).ok()?.len() > ART_MAX_BYTES {
 +            eprintln!("slot: music: {} is too big a cover", path.display());
@@ -35520,14 +36088,20 @@ index 0000000..1d38eac
 +}
 +
 +pub fn open(path: &Path) -> Result<ProbeResult, String> {
++    open_from(path, 0)
++}
++
++/// From that many bytes in, which only an MP3 makes sense of.
++pub fn open_from(path: &Path, from: u32) -> Result<ProbeResult, String> {
 +    let mut hint = Hint::new();
 +    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
 +        hint.with_extension(ext);
 +    }
 +    let file = File::open(path).map_err(|e| e.to_string())?;
++    let file = Source::new(file, from.into(), books::is_mp4(path)).map_err(|e| e.to_string())?;
 +    let stream = MediaSourceStream::new(Box::new(file), Default::default());
 +    let options = FormatOptions {
-+        enable_gapless: true,
++        enable_gapless: from == 0,
 +        ..FormatOptions::default()
 +    };
 +    symphonia::default::get_probe()
@@ -35536,19 +36110,19 @@ index 0000000..1d38eac
 +}
 +
 +#[derive(Default)]
-+struct Tags {
-+    title: Option<String>,
-+    artist: Option<String>,
-+    album: Option<String>,
-+    album_artist: Option<String>,
-+    disc: Option<u32>,
-+    number: Option<u32>,
-+    secs: Option<u32>,
-+    art: Option<Vec<u8>>,
-+    opened: bool,
++pub struct Tags {
++    pub title: Option<String>,
++    pub artist: Option<String>,
++    pub album: Option<String>,
++    pub album_artist: Option<String>,
++    pub disc: Option<u32>,
++    pub number: Option<u32>,
++    pub secs: Option<u32>,
++    pub art: Option<Vec<u8>>,
++    pub opened: bool,
 +}
 +
-+fn tags(path: &Path, want_art: bool) -> Tags {
++pub fn tags(path: &Path, want_art: bool) -> Tags {
 +    let mut tags = Tags::default();
 +    let mut probed = match open(path) {
 +        Ok(p) => p,
@@ -35578,10 +36152,9 @@ index 0000000..1d38eac
 +        .iter()
 +        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?
 +        .codec_params;
-+    let rate = u64::from(params.sample_rate?);
-+    (rate > 0)
-+        .then(|| (params.n_frames.unwrap_or(0) / rate) as u32)
-+        .filter(|s| *s > 0)
++    // An MP4 counts in a unit of its own, which need not be samples.
++    let secs = params.time_base?.calc_time(params.n_frames?).seconds;
++    u32::try_from(secs).ok().filter(|s| *s > 0)
 +}
 +
 +impl Tags {
@@ -35626,7 +36199,7 @@ index 0000000..1d38eac
 +
 +/// `01 - Come On.flac` and `2.01 Come On.flac` are called `Come On`; `1999.flac`
 +/// keeps its name.
-+fn title_from(path: &Path) -> String {
++pub fn title_from(path: &Path) -> String {
 +    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
 +    let mut rest = stem.trim_start_matches(|c: char| c.is_ascii_digit());
 +    // A disc number was first, and this is the track's.
@@ -35788,32 +36361,447 @@ index 0000000..1d38eac
 +        assert_eq!(detail.tracks[0].title, "One");
 +    }
 +}
+diff --git a/crates/slot/src/music/m4b.rs b/crates/slot/src/music/m4b.rs
+new file mode 100644
+index 0000000..d8b6440
+--- /dev/null
++++ b/crates/slot/src/music/m4b.rs
+@@ -0,0 +1,405 @@
++//! The parts of an MP4 file symphonia does not give: the chapters of a book, and
++//! which of its tracks are not sound. Those are hidden from symphonia, which
++//! seeks every track at once and fails if one of them is shorter than the book,
++//! as a track of chapter pictures may be.
++
++use std::fs::File;
++use std::io::{Read, Result, Seek, SeekFrom};
++
++use symphonia::core::io::MediaSource;
++
++type Kind = [u8; 4];
++
++/// More than any real file, so a bad one is soon done with.
++const MOST: usize = 20_000;
++
++#[derive(Copy, Clone)]
++struct Atom {
++    at: u64,
++    kind: Kind,
++    body: u64,
++    end: u64,
++}
++
++fn bytes(f: &mut (impl Read + Seek), at: u64, n: usize) -> Option<Vec<u8>> {
++    f.seek(SeekFrom::Start(at)).ok()?;
++    let mut b = vec![0; n];
++    f.read_exact(&mut b).ok()?;
++    Some(b)
++}
++
++fn u32_at(b: &[u8], at: usize) -> Option<u32> {
++    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
++}
++
++fn u64_at(b: &[u8], at: usize) -> Option<u64> {
++    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
++}
++
++fn atoms(f: &mut (impl Read + Seek), from: u64, to: u64) -> Vec<Atom> {
++    let (mut at, mut found) = (from, Vec::new());
++    while at + 8 <= to && found.len() < MOST {
++        let Some(head) = bytes(f, at, 8) else {
++            break;
++        };
++        let (size, body) = match u32_at(&head, 0) {
++            Some(0) => (to - at, at + 8),
++            Some(1) => match bytes(f, at + 8, 8).and_then(|b| u64_at(&b, 0)) {
++                Some(size) => (size, at + 16),
++                None => break,
++            },
++            Some(size) => (u64::from(size), at + 8),
++            None => break,
++        };
++        let Some(end) = at.checked_add(size).filter(|e| *e >= body && *e <= to) else {
++            break;
++        };
++        let kind = [head[4], head[5], head[6], head[7]];
++        found.push(Atom {
++            at,
++            kind,
++            body,
++            end,
++        });
++        at = end;
++    }
++    found
++}
++
++fn inside(f: &mut (impl Read + Seek), atom: Atom, path: &[&Kind]) -> Option<Atom> {
++    path.iter().try_fold(atom, |a, kind| {
++        atoms(f, a.body, a.end)
++            .into_iter()
++            .find(|a| a.kind == **kind)
++    })
++}
++
++/// A table: how many entries, then that many of `words` numbers.
++fn table(f: &mut (impl Read + Seek), atom: Atom, skip: u64, words: usize) -> Option<Vec<u32>> {
++    let n = u32_at(&bytes(f, atom.body + skip, 4)?, 0)? as usize;
++    let b = bytes(f, atom.body + skip + 4, n.min(MOST) * words * 4)?;
++    (0..b.len() / 4).map(|i| u32_at(&b, i * 4)).collect()
++}
++
++fn moov(f: &mut (impl Read + Seek)) -> Option<Atom> {
++    let len = f.seek(SeekFrom::End(0)).ok()?;
++    atoms(f, 0, len).into_iter().find(|a| &a.kind == b"moov")
++}
++
++struct Trak {
++    atom: Atom,
++    id: u32,
++    handler: Kind,
++}
++
++fn traks(f: &mut (impl Read + Seek), moov: Atom) -> Vec<Trak> {
++    let all = atoms(f, moov.body, moov.end).into_iter();
++    all.filter(|a| &a.kind == b"trak")
++        .filter_map(|atom| {
++            let head = inside(f, atom, &[b"tkhd"])?;
++            let head = bytes(f, head.body, 24)?;
++            let id = u32_at(&head, if head[0] == 1 { 20 } else { 12 })?;
++            let handler = inside(f, atom, &[b"mdia", b"hdlr"])?;
++            let handler = bytes(f, handler.body + 8, 4)?.try_into().ok()?;
++            Some(Trak { atom, id, handler })
++        })
++        .collect()
++}
++
++#[derive(Clone, PartialEq, Eq, Debug)]
++pub struct Chapter {
++    pub ms: u32,
++    pub title: String,
++}
++
++/// In order, the first from the very start. Empty for a file without any.
++pub fn chapters(f: &mut (impl Read + Seek)) -> Vec<Chapter> {
++    let Some(moov) = moov(f) else {
++        return Vec::new();
++    };
++    let found = text_track(f, moov).filter(|c| !c.is_empty());
++    let mut found = found.or_else(|| nero(f, moov)).unwrap_or_default();
++    found.sort_by_key(|c| c.ms);
++    found.dedup_by_key(|c| c.ms);
++    if let Some(first) = found.first_mut() {
++        first.ms = 0;
++    }
++    for (i, c) in found.iter_mut().enumerate() {
++        if c.title.trim().is_empty() {
++            c.title = format!("Chapter {}", i + 1);
++        }
++    }
++    found
++}
++
++/// QuickTime's way: a track of text, named by the sound's.
++fn text_track(f: &mut (impl Read + Seek), moov: Atom) -> Option<Vec<Chapter>> {
++    let traks = traks(f, moov);
++    let sound = traks.iter().find(|t| &t.handler == b"soun")?;
++    let chap = inside(f, sound.atom, &[b"tref", b"chap"])?;
++    let ids = bytes(f, chap.body, ((chap.end - chap.body) as usize).min(64))?;
++    let ids: Vec<u32> = (0..ids.len() / 4)
++        .filter_map(|i| u32_at(&ids, i * 4))
++        .collect();
++    let text = traks
++        .iter()
++        .find(|t| ids.contains(&t.id) && matches!(&t.handler, b"text" | b"sbtl"))?;
++
++    let mdia = inside(f, text.atom, &[b"mdia"])?;
++    let head = inside(f, mdia, &[b"mdhd"])?;
++    let head = bytes(f, head.body, 24)?;
++    let scale = u32_at(&head, if head[0] == 1 { 20 } else { 12 })?;
++    let scale = u64::from(scale.max(1));
++    let stbl = inside(f, mdia, &[b"minf", b"stbl"])?;
++
++    let times = inside(f, stbl, &[b"stts"])?;
++    let times = table(f, times, 4, 2)?;
++    let mut lengths = times
++        .chunks_exact(2)
++        .flat_map(|t| std::iter::repeat_n(u64::from(t[1]), (t[0] as usize).min(MOST)));
++
++    let sizes = inside(f, stbl, &[b"stsz"])?;
++    let same = u32_at(&bytes(f, sizes.body + 4, 8)?, 0)?;
++    let count = u32_at(&bytes(f, sizes.body + 8, 4)?, 0)? as usize;
++    let sizes = match same {
++        0 => table(f, sizes, 8, 1)?,
++        same => vec![same; count.min(MOST)],
++    };
++
++    let chunks: Vec<u64> = match inside(f, stbl, &[b"stco"]) {
++        Some(a) => table(f, a, 4, 1)?.into_iter().map(u64::from).collect(),
++        None => {
++            let a = inside(f, stbl, &[b"co64"])?;
++            let wide = table(f, a, 4, 2)?;
++            wide.chunks_exact(2)
++                .map(|w| (u64::from(w[0]) << 32) | u64::from(w[1]))
++                .collect()
++        }
++    };
++    let runs = inside(f, stbl, &[b"stsc"])?;
++    let runs = table(f, runs, 4, 3)?;
++    let in_chunk = |chunk: usize| {
++        let mut runs = runs.chunks_exact(3).rev();
++        let run = runs.find(|r| r[0] as usize <= chunk + 1);
++        run.map_or(1, |r| r[1] as usize)
++    };
++
++    let (mut found, mut sample, mut ticks) = (Vec::new(), 0, 0u64);
++    for (chunk, at) in chunks.iter().enumerate() {
++        let mut at = *at;
++        for _ in 0..in_chunk(chunk) {
++            let Some(size) = sizes.get(sample) else {
++                return Some(found);
++            };
++            let words = bytes(f, at, (*size as usize).min(4096));
++            found.push(Chapter {
++                ms: (ticks * 1000 / scale) as u32,
++                title: words.map_or_else(String::new, |w| title(&w)),
++            });
++            at += u64::from(*size);
++            sample += 1;
++            ticks += lengths.next().unwrap_or(0);
++        }
++    }
++    Some(found)
++}
++
++/// A length and then the words.
++fn title(sample: &[u8]) -> String {
++    let n = sample
++        .get(..2)
++        .map_or(0, |n| usize::from(u16::from_be_bytes([n[0], n[1]])));
++    let words = sample.get(2..).unwrap_or_default();
++    let words = &words[..n.min(words.len())];
++    match words {
++        [0xfe, 0xff, rest @ ..] => {
++            let units = rest.chunks_exact(2);
++            let units: Vec<u16> = units.map(|u| u16::from_be_bytes([u[0], u[1]])).collect();
++            String::from_utf16_lossy(&units)
++        }
++        _ => String::from_utf8_lossy(words).into_owned(),
++    }
++}
++
++/// Nero's way: a list beside the tags.
++fn nero(f: &mut (impl Read + Seek), moov: Atom) -> Option<Vec<Chapter>> {
++    let list = inside(f, moov, &[b"udta", b"chpl"])?;
++    let b = bytes(f, list.body, ((list.end - list.body) as usize).min(1 << 20))?;
++    let mut at = if *b.first()? == 0 { 4 } else { 8 };
++    let count = *b.get(at)?;
++    at += 1;
++    let mut found = Vec::new();
++    for _ in 0..count {
++        let (Some(start), Some(n)) = (u64_at(&b, at), b.get(at + 8)) else {
++            break;
++        };
++        let words = b.get(at + 9..at + 9 + usize::from(*n))?;
++        found.push(Chapter {
++            ms: (start / 10_000) as u32,
++            title: String::from_utf8_lossy(words).into_owned(),
++        });
++        at += 9 + usize::from(*n);
++    }
++    Some(found)
++}
++
++/// Where the names of the atoms to hide are: every track but the first of sound.
++fn others(f: &mut (impl Read + Seek)) -> Vec<u64> {
++    let Some(moov) = moov(f) else {
++        return Vec::new();
++    };
++    let traks = traks(f, moov);
++    let Some(sound) = traks.iter().find(|t| &t.handler == b"soun") else {
++        return Vec::new();
++    };
++    let sound = sound.atom.at;
++    let all = atoms(f, moov.body, moov.end).into_iter();
++    all.filter(|a| &a.kind == b"trak" && a.at != sound)
++        .map(|a| a.at + 4)
++        .collect()
++}
++
++/// A file from some way into it, with any MP4 tracks that are not sound made out
++/// to be empty space.
++pub struct Source {
++    file: File,
++    from: u64,
++    len: u64,
++    at: u64,
++    hidden: Vec<u64>,
++}
++
++impl Source {
++    pub fn new(mut file: File, from: u64, mp4: bool) -> Result<Source> {
++        let hidden = match mp4 {
++            true => others(&mut file),
++            false => Vec::new(),
++        };
++        let len = file.metadata()?.len();
++        let from = from.min(len);
++        file.seek(SeekFrom::Start(from))?;
++        Ok(Source {
++            file,
++            from,
++            len,
++            at: from,
++            hidden,
++        })
++    }
++}
++
++impl Read for Source {
++    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
++        let n = self.file.read(buf)?;
++        for name in &self.hidden {
++            for (i, b) in (*name..).zip(b"free") {
++                if (self.at..self.at + n as u64).contains(&i) {
++                    buf[(i - self.at) as usize] = *b;
++                }
++            }
++        }
++        self.at += n as u64;
++        Ok(n)
++    }
++}
++
++impl Seek for Source {
++    fn seek(&mut self, to: SeekFrom) -> Result<u64> {
++        let to = match to {
++            SeekFrom::Start(n) => SeekFrom::Start(self.from + n),
++            other => other,
++        };
++        self.at = self.file.seek(to)?;
++        Ok(self.at.saturating_sub(self.from))
++    }
++}
++
++impl MediaSource for Source {
++    fn is_seekable(&self) -> bool {
++        true
++    }
++
++    fn byte_len(&self) -> Option<u64> {
++        Some(self.len - self.from)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Cursor;
++
++    fn atom(kind: &Kind, body: &[u8]) -> Vec<u8> {
++        let mut b = (body.len() as u32 + 8).to_be_bytes().to_vec();
++        b.extend_from_slice(kind);
++        b.extend_from_slice(body);
++        b
++    }
++
++    fn words(of: &[u32]) -> Vec<u8> {
++        of.iter().flat_map(|w| w.to_be_bytes()).collect()
++    }
++
++    fn trak(id: u32, handler: &Kind, rest: &[u8], stbl: &[u8]) -> Vec<u8> {
++        let tkhd = atom(b"tkhd", &words(&[0, 0, 0, id, 0, 0]));
++        let mdhd = atom(b"mdhd", &words(&[0, 0, 0, 1000, 0, 0]));
++        let mut hdlr = words(&[0, 0]);
++        hdlr.extend_from_slice(handler);
++        let hdlr = atom(b"hdlr", &hdlr);
++        let minf = atom(b"minf", &atom(b"stbl", stbl));
++        let mdia = atom(b"mdia", &[mdhd, hdlr, minf].concat());
++        atom(b"trak", &[&tkhd[..], rest, &mdia].concat())
++    }
++
++    #[test]
++    fn chapters_come_from_a_text_track() {
++        let text: Vec<u8> = [&b"\0\x03One"[..], b"\0\0", b"\0\x06\xfe\xff\0T\0w"].concat();
++        let mdat = atom(b"mdat", &text);
++        let stbl = [
++            atom(b"stts", &words(&[0, 2, 1, 60_500, 2, 30_000])),
++            atom(b"stsz", &words(&[0, 0, 3, 5, 2, 8])),
++            atom(b"stsc", &words(&[0, 2, 1, 2, 1, 2, 1, 1])),
++            atom(b"stco", &words(&[0, 2, 8, 15])),
++        ]
++        .concat();
++        let tref = atom(b"tref", &atom(b"chap", &words(&[2])));
++        let sound = trak(1, b"soun", &tref, &[]);
++        let both = [sound, trak(2, b"text", &[], &stbl)].concat();
++        let moov = atom(b"moov", &both);
++        let mut f = Cursor::new([mdat, moov].concat());
++        let found = chapters(&mut f);
++        let found: Vec<_> = found.iter().map(|c| (c.ms, c.title.as_str())).collect();
++        assert_eq!(found, [(0, "One"), (60_500, "Chapter 2"), (90_500, "Tw")]);
++
++        let hidden = others(&mut f);
++        assert_eq!(hidden.len(), 1);
++        assert_eq!(
++            bytes(&mut f, hidden[0], 4).as_deref(),
++            Some(&b"trak"[..]),
++            "the text and not the sound"
++        );
++    }
++
++    #[test]
++    fn chapters_come_from_a_list() {
++        let mut list = words(&[0x0100_0000, 0]);
++        list.push(2);
++        for (start, name) in [(0u64, "Ay"), (90_000_000, "Bee")] {
++            list.extend(start.to_be_bytes());
++            list.push(name.len() as u8);
++            list.extend(name.as_bytes());
++        }
++        let moov = atom(b"moov", &atom(b"udta", &atom(b"chpl", &list)));
++        let found = chapters(&mut Cursor::new(moov));
++        let found: Vec<_> = found.iter().map(|c| (c.ms, c.title.as_str())).collect();
++        assert_eq!(found, [(0, "Ay"), (9_000, "Bee")]);
++    }
++
++    #[test]
++    fn rubbish_has_no_chapters() {
++        for junk in [&b""[..], b"abc", &[0xff; 64], &[0; 64], b"\0\0\0\x09moov\0"] {
++            assert!(chapters(&mut Cursor::new(junk)).is_empty());
++            assert!(others(&mut Cursor::new(junk)).is_empty());
++        }
++    }
++}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..ff3aa77
+index 0000000..a04d11f
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1451 @@
-+//! The music shelves beside the games, of CDs, of songs by artist and of
-+//! playlists, and the player that what is on them goes into. It gets its cases ready as soon as there is no game to be in the way
-+//! of, and gives everything back when one starts.
+@@ -0,0 +1,1621 @@
++//! The shelves beside the games, of CDs, of songs by artist, of playlists and of
++//! audiobooks, and the player that what is on them goes into. It gets its cases
++//! ready as soon as there is no game to be in the way of, and gives everything
++//! back when one starts.
 +//!
 +//! It lies over `Phase::Shelf` rather than being a phase of its own, so the
 +//! menus, the volume, the power button and a sleep all go on working through
 +//! the app exactly as they do on the game shelf.
 +
++mod books;
 +mod cache;
 +mod cover;
 +mod index;
 +pub mod library;
++mod m4b;
 +mod player;
++mod stretch;
 +mod words;
 +
 +use std::collections::HashMap;
 +use std::path::{Path, PathBuf};
 +use std::sync::mpsc::{channel, Receiver, Sender};
 +use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-+use std::time::Instant;
++use std::time::{Duration, Instant};
 +
 +use slot_gfx::{out_h, Canvas, Compositor, Draw, TexId};
 +use slot_input::{Action, Btn, Millis};
@@ -35822,10 +36810,11 @@ index 0000000..ff3aa77
 +
 +use crate::app::App;
 +use crate::audio::{Ring, Sfx};
++use books::Places;
 +use cover::{case_size, rings, Cover, Face, CASE_H, SIDE};
 +use index::Index;
 +use library::{Detail, Disc};
-+use player::Player;
++use player::{Cut, Player, Start};
 +use words::Words;
 +
 +const SIDE_SCALE: f32 = 0.78;
@@ -35852,6 +36841,11 @@ index 0000000..ff3aa77
 +const SPIN_UP_S: f32 = 0.8;
 +
 +const SEEK_MS: u32 = 10_000;
++const BOOK_SEEK_MS: i64 = 30_000;
++/// Between seeks with L or R held in a book.
++const BOOK_SEEK_GAP: Millis = 250;
++/// A battery that dies loses no more of a book than this.
++const KEEP_EVERY: Duration = Duration::from_secs(60);
 +/// A song picked out and not played is let go of after this.
 +const BROWSE_S: f32 = 8.0;
 +/// Between songs with a direction held, and once it has been held a while.
@@ -35905,7 +36899,8 @@ index 0000000..ff3aa77
 +}
 +
 +enum Made {
-+    Names(Carousel, Vec<String>),
++    /// What is on a shelf, and which of it to begin at.
++    Names(Carousel, Vec<String>, Option<usize>),
 +    Look(Key, Detail, Box<[Face; 2]>),
 +    Print(Key, Box<[Face; 3]>),
 +}
@@ -35984,7 +36979,7 @@ index 0000000..ff3aa77
 +    carousels: Vec<Carousel>,
 +    /// The one in front.
 +    at: Carousel,
-+    rows: [Row; 3],
++    rows: [Row; 4],
 +    looks: HashMap<Key, Look>,
 +    /// The direction held down, when it next counts and how often it has.
 +    held: Option<(Btn, Millis, usize)>,
@@ -36014,6 +37009,11 @@ index 0000000..ff3aa77
 +    /// When the worker started, until its first cases are in.
 +    asked: Option<Instant>,
 +    dark: bool,
++    places: Places,
++    /// When a place was last kept.
++    kept: Option<Instant>,
++    /// The speed a book is going at, and its hint.
++    speed: Option<(u32, TexId, f32)>,
 +}
 +
 +/// Where a shelf of music is in `Music::rows`.
@@ -36023,6 +37023,7 @@ index 0000000..ff3aa77
 +        Carousel::Cds => Some(0),
 +        Carousel::Songs => Some(1),
 +        Carousel::Playlists => Some(2),
++        Carousel::Audiobooks => Some(3),
 +    }
 +}
 +
@@ -36030,6 +37031,7 @@ index 0000000..ff3aa77
 +    pub fn new(root: &Path) -> Music {
 +        Music {
 +            root: root.to_path_buf(),
++            places: Places::load(root),
 +            ..Music::default()
 +        }
 +    }
@@ -36061,6 +37063,11 @@ index 0000000..ff3aa77
 +        self.loaded
 +            .as_ref()
 +            .map(|l| (l.player.track(), l.player.ms()))
++    }
++
++    /// How fast it is going, as a percentage.
++    pub fn speed(&self) -> Option<u32> {
++        self.loaded.as_ref().map(|l| l.player.speed())
 +    }
 +
 +    /// What is on the shelf in front, or on the CDs' from the games.
@@ -36128,6 +37135,9 @@ index 0000000..ff3aa77
 +        if dark {
 +            self.pace.tick(false);
 +        }
++        if dark != self.dark {
++            self.keep();
++        }
 +        self.dark = dark;
 +        if let Some(l) = &self.loaded {
 +            l.player.set_dark(dark);
@@ -36175,6 +37185,23 @@ index 0000000..ff3aa77
 +        if let Some(l) = &self.loaded {
 +            l.player.pause(true);
 +        }
++        self.keep();
++    }
++
++    /// Writes down where a book has got to, if it has moved.
++    fn keep(&mut self) {
++        let Some(l) = self.loaded.as_ref().filter(|l| l.detail.book.is_some()) else {
++            return;
++        };
++        // One that cannot be read today has not been gone back to the start of.
++        if !l.player.failed() {
++            self.places.keep(&l.detail, l.player.place());
++        }
++        self.kept = Some(Instant::now());
++    }
++
++    fn in_book(&self) -> bool {
++        self.loaded.as_ref().is_some_and(|l| l.detail.book.is_some())
 +    }
 +
 +    /// A game is starting. It needs the ring to itself and every byte this has.
@@ -36193,6 +37220,7 @@ index 0000000..ff3aa77
 +            self.shed.extend(look.case);
 +        }
 +        self.shed.extend(self.hints.drain(..).map(|(tex, _)| tex));
++        self.shed.extend(self.speed.take().map(|(_, tex, _)| tex));
 +        self.worker = None;
 +        self.asked = None;
 +        self.arrived.clear();
@@ -36203,6 +37231,7 @@ index 0000000..ff3aa77
 +    }
 +
 +    fn eject_now(&mut self) {
++        self.keep();
 +        if let Some(l) = self.loaded.take() {
 +            self.shed.extend(l.print.into_iter().flatten());
 +        }
@@ -36239,6 +37268,10 @@ index 0000000..ff3aa77
 +                self.go(btn, true);
 +                self.held = Some((btn, now + REPEAT_DELAY_MS, 0));
 +            }
++            (View::Playing(_), Btn::L1 | Btn::R1) if self.in_book() => {
++                self.control(btn);
++                self.held = Some((btn, now + REPEAT_DELAY_MS, 0));
++            }
 +            (View::Shelf, Btn::A) => self.insert(ring),
 +            (View::Playing(_), Btn::B) => {
 +                self.view = View::Shelf;
@@ -36265,7 +37298,7 @@ index 0000000..ff3aa77
 +    fn open(&mut self) {
 +        self.view = View::Shelf;
 +        // Somewhere to put them, for a card that has none.
-+        for dir in [library::DIR, index::DIR] {
++        for dir in [library::DIR, index::DIR, books::DIR] {
 +            let _ = std::fs::create_dir_all(self.root.join(dir));
 +        }
 +        self.start();
@@ -36286,6 +37319,9 @@ index 0000000..ff3aa77
 +
 +    /// `pressed`, rather than held down since.
 +    fn go(&mut self, btn: Btn, pressed: bool) {
++        if matches!(btn, Btn::L1 | Btn::R1) {
++            return self.control(btn);
++        }
 +        let by = match btn {
 +            Btn::Left | Btn::Up => -1,
 +            _ => 1,
@@ -36344,7 +37380,14 @@ index 0000000..ff3aa77
 +            return;
 +        }
 +        self.eject_now();
-+        let songs = detail.tracks.iter().map(|t| t.path.clone()).collect();
++        let cut = |t: &Arc<library::Track>| Cut {
++            path: t.path.clone(),
++            start: t.start,
++            secs: t.secs,
++        };
++        let songs = detail.tracks.iter().map(cut).collect();
++        let from = self.places.start(&detail);
++        let book = detail.book.is_some();
 +        if let Some(w) = &self.worker {
 +            w.print(key, detail.cover.clone());
 +        }
@@ -36353,7 +37396,7 @@ index 0000000..ff3aa77
 +            ground: detail.cover.ground(),
 +            detail,
 +            print: None,
-+            player: Player::load(songs, ring.clone(), self.volume),
++            player: Player::load(songs, ring.clone(), self.volume, from, book),
 +        });
 +        self.set_dark(self.dark);
 +        self.turn = 0.0;
@@ -36390,6 +37433,9 @@ index 0000000..ff3aa77
 +        let Some(l) = &self.loaded else {
 +            return;
 +        };
++        if l.detail.book.is_some() && !matches!(btn, Btn::A) {
++            return self.control_book(btn);
++        }
 +        let (track, ms) = (l.player.track(), l.player.ms());
 +        let last = l.detail.tracks.len().saturating_sub(1);
 +        match btn {
@@ -36412,6 +37458,27 @@ index 0000000..ff3aa77
 +            }
 +            _ => {}
 +        }
++        if btn == Btn::A {
++            self.keep();
++        }
++    }
++
++    fn control_book(&mut self, btn: Btn) {
++        let Some(l) = &self.loaded else {
++            return;
++        };
++        let by = match btn {
++            Btn::L1 => -BOOK_SEEK_MS,
++            Btn::R1 => BOOK_SEEK_MS,
++            Btn::Select => {
++                l.player.set_speed(books::faster(l.player.speed()));
++                return self.keep();
++            }
++            _ => return,
++        };
++        if let Some((track, ms)) = moved(&l.detail, l.player.place(), by) {
++            l.player.seek(track, ms);
++        }
 +    }
 +
 +    pub fn update(&mut self, dt: f32, now: Millis) {
@@ -36425,6 +37492,7 @@ index 0000000..ff3aa77
 +            if now >= due {
 +                self.go(btn, false);
 +                let gap = match self.view {
++                    _ if matches!(btn, Btn::L1 | Btn::R1) => BOOK_SEEK_GAP,
 +                    View::Playing(_) => BROWSE_MS[usize::from(fired >= BROWSE_FAST)],
 +                    _ => repeat_gap(fired),
 +                };
@@ -36481,6 +37549,10 @@ index 0000000..ff3aa77
 +        self.turn = (self.turn + dt * self.spin * std::f32::consts::TAU / TURN_S)
 +            .rem_euclid(std::f32::consts::TAU);
 +
++        if self.playing() && self.kept.is_none_or(|t| t.elapsed() >= KEEP_EVERY) {
++            self.keep();
++        }
++
 +        let track = self.loaded.as_ref().map_or(0, |l| l.player.track());
 +        self.marquee = match self.marquee {
 +            (at, t) if at == track && matches!(self.view, View::Playing(_)) => (at, t + dt),
@@ -36523,9 +37595,10 @@ index 0000000..ff3aa77
 +    fn place(&mut self, c: &mut Compositor) {
 +        for made in std::mem::take(&mut self.arrived) {
 +            match made {
-+                Made::Names(which, names) => {
++                Made::Names(which, names, at) => {
 +                    if let Some(row) = self.row_mut(which) {
-+                        row.stand_at(row.index.min(names.len().saturating_sub(1)));
++                        let at = at.unwrap_or(row.index);
++                        row.stand_at(at.min(names.len().saturating_sub(1)));
 +                        row.names = Some(names);
 +                    }
 +                }
@@ -36605,6 +37678,19 @@ index 0000000..ff3aa77
 +            .and_then(|n| n.get(key.1))
 +            .cloned()
 +            .unwrap_or_default()
++    }
++
++    /// How far along a book is, once it has been started.
++    fn progress(&self, key: Key) -> Option<u32> {
++        let (detail, at) = match &self.loaded {
++            Some(l) if l.key == key => (&l.detail, l.player.place()),
++            _ => {
++                let detail = &self.looks.get(&key)?.detail;
++                (detail, self.places.start(detail))
++            }
++        };
++        detail.book.as_ref()?;
++        Some(books::behind(detail, at)).filter(|p| *p > 0)
 +    }
 +
 +    fn heading(&self, which: Carousel) -> String {
@@ -36709,6 +37795,7 @@ index 0000000..ff3aa77
 +            let wait = match which {
 +                Carousel::Cds => "Looking for CDs",
 +                Carousel::Songs => "Looking through your songs",
++                Carousel::Audiobooks => "Looking for audiobooks",
 +                _ => "Looking for playlists",
 +            };
 +            self.centred(c, wait, 19, ink, canvas, 210.0 + dy, out);
@@ -36719,6 +37806,10 @@ index 0000000..ff3aa77
 +                    "Give each album its own folder inside Music on the card.",
 +                ),
 +                Carousel::Songs => ("No songs yet", "Put some in the Music folder on the card."),
++                Carousel::Audiobooks => (
++                    "No audiobooks yet",
++                    "Put each file or folder in Audiobooks on the card.",
++                ),
 +                _ => (
 +                    "No playlists yet",
 +                    "Save them as .m3u8 files in Playlists on the card.",
@@ -36732,6 +37823,9 @@ index 0000000..ff3aa77
 +            // It will not open, so it says why.
 +            if look.is_some_and(|l| l.detail.tracks.is_empty()) {
 +                caption += ": its songs were not found on the card";
++            }
++            if let Some(percent) = self.progress((which, index)) {
++                caption += &format!(", {percent}%");
 +            }
 +            self.draw_cases(which, canvas, dy, out);
 +            self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
@@ -36792,6 +37886,7 @@ index 0000000..ff3aa77
 +
 +    fn draw_player(&mut self, canvas: Canvas, c: &mut Compositor, out: &mut Vec<Draw>) {
 +        self.make_hints(c);
++        self.make_speed(c);
 +        let Some(l) = &self.loaded else {
 +            return;
 +        };
@@ -36830,7 +37925,9 @@ index 0000000..ff3aa77
 +        }
 +
 +        let (x, room) = (COLUMN_X, w - COLUMN_X - MARGIN);
++        let book = l.detail.book.is_some();
 +        let title = match l.player.failed() {
++            true if book => "Can't play this book",
 +            true => "Can't play this CD",
 +            false => song.map_or("", |t| t.title.as_str()),
 +        };
@@ -36842,10 +37939,16 @@ index 0000000..ff3aa77
 +            Some(t) => [&t.artist, &t.album],
 +            None => [&l.detail.artist, &l.detail.title],
 +        };
-+        for (text, y) in under.into_iter().zip([68.0, 94.0]) {
++        // A book's speed is beside its name, with the button for it.
++        let speed = self.speed.map_or(0.0, |(_, _, w)| w + 12.0);
++        for (text, y, room) in [(under[0], 68.0, room), (under[1], 94.0, room - speed)] {
 +            if let Some(line) = self.words.line(c, text, 17, SOFT, Some(room)) {
 +                out.push(tex(line, x, y));
 +            }
++        }
++        if let Some((_, tex, wide)) = self.speed {
++            let x = (w - MARGIN - wide).round();
++            out.push(slot_ui::hint_quad(x, 94.0, wide, Some(tex)));
 +        }
 +
 +        let rows = ((bar_y - ROWS_Y - 8.0) / ROW_H) as usize;
@@ -36866,7 +37969,10 @@ index 0000000..ff3aa77
 +            } else if i == track {
 +                out.push(rect(x - 8.0, y + 4.0, 3.0, ROW_H - 8.0, WHITE, 1.0));
 +            }
-+            let text = format!("{}  {}", i + 1, t.title);
++            let text = match book {
++                true => t.title.clone(),
++                false => format!("{}  {}", i + 1, t.title),
++            };
 +            if let Some(line) = self.words.line(c, &text, 16, ink, Some(room)) {
 +                out.push(tex(line, x, (y + (ROW_H - line.h) / 2.0).round()));
 +            }
@@ -36909,6 +38015,18 @@ index 0000000..ff3aa77
 +            out.push(slot_ui::hint_quad(x.round(), bar_y + 42.0, *w, Some(*tex)));
 +            x += w + gap;
 +        }
++    }
++
++    fn make_speed(&mut self, c: &mut Compositor) {
++        let now = self.speed().filter(|_| self.in_book());
++        if self.speed.map(|(of, _, _)| of) == now {
++            return;
++        }
++        self.shed.extend(self.speed.take().map(|(_, tex, _)| tex));
++        self.speed = now.map(|of| {
++            let f = hint_face("SELECT", &books::speed_name(of));
++            (of, c.create_texture(f.w, f.h, &f.rgba), f.w as f32)
++        });
 +    }
 +
 +    fn make_hints(&mut self, c: &mut Compositor) {
@@ -36998,7 +38116,30 @@ index 0000000..ff3aa77
 +        Carousel::Cds => "CDs",
 +        Carousel::Songs => "Songs",
 +        Carousel::Playlists => "Playlists",
++        Carousel::Audiobooks => "Audiobooks",
 +    }
++}
++
++/// Some way on or back through a book, over the ends of its chapters. `None`
++/// past the last of them.
++fn moved(detail: &Detail, at: Start, by: i64) -> Option<(usize, u32)> {
++    let long = |track: usize| {
++        let secs = detail.tracks.get(track).and_then(|t| t.secs);
++        secs.map(|s| i64::from(s) * 1000)
++    };
++    let (mut track, mut ms) = (at.track, i64::from(at.ms) + by);
++    while ms < 0 && track > 0 {
++        track -= 1;
++        ms += long(track).unwrap_or(0);
++    }
++    while let Some(l) = long(track).filter(|l| ms >= *l) {
++        if track + 1 >= detail.tracks.len() {
++            return None;
++        }
++        ms -= l;
++        track += 1;
++    }
++    Some((track, ms.max(0) as u32))
 +}
 +
 +fn upload(c: &mut Compositor, f: &Face) -> TexId {
@@ -37139,11 +38280,21 @@ index 0000000..ff3aa77
 +    let (mut discs, loose): (Vec<Disc>, Vec<Disc>) = discs.into_iter().partition(|d| !d.loose);
 +    eprintln!("slot: music: {} CDs", discs.len());
 +    let names = discs.iter().map(|d| d.name.clone()).collect();
-+    if tx.send(Made::Names(Carousel::Cds, names)).is_err() {
++    if tx.send(Made::Names(Carousel::Cds, names, None)).is_err() {
 +        return;
 +    }
 +    discs.extend(loose);
-+    cache::prune(root, &discs);
++    let shelf = books::scan(root);
++    eprintln!("slot: music: {} audiobooks", shelf.len());
++    let names = shelf.iter().map(|d| d.name.clone()).collect();
++    // The one being read is the one in front.
++    let places = Places::load(root);
++    let last = |d: &Disc| places.last() == Some(books::id(root, d).as_str());
++    let at = shelf.iter().position(last);
++    if tx.send(Made::Names(Carousel::Audiobooks, names, at)).is_err() {
++        return;
++    }
++    cache::prune(root, discs.iter().chain(&shelf));
 +    let mut index = Index::default();
 +    let mut read = 0;
 +    let mut sorted = false;
@@ -37186,17 +38337,20 @@ index 0000000..ff3aa77
 +                }
 +                index.sort(root);
 +                sorted = true;
-+                let songs = Made::Names(Carousel::Songs, index.artists());
++                let songs = Made::Names(Carousel::Songs, index.artists(), None);
 +                if tx.send(songs).is_err() {
 +                    return;
 +                }
-+                Made::Names(Carousel::Playlists, index.playlists())
++                Made::Names(Carousel::Playlists, index.playlists(), None)
 +            }
 +            Job::Look(key) => {
-+                let (shelf, i) = key;
-+                let detail = match shelf {
++                let (on, i) = key;
++                let detail = match on {
 +                    Carousel::Songs => index.artist(root, &discs, i),
 +                    Carousel::Playlists => index.playlist(root, &discs, i),
++                    Carousel::Audiobooks => {
++                        shelf.get(i).and_then(|d| books::detail(root, d, &stop))
++                    }
 +                    _ => discs.get(i).and_then(|d| library::detail(root, d, &stop)),
 +                };
 +                if stop() {
@@ -37247,16 +38401,20 @@ index 0000000..ff3aa77
 +}
 diff --git a/crates/slot/src/music/player.rs b/crates/slot/src/music/player.rs
 new file mode 100644
-index 0000000..77b55b4
+index 0000000..61a9bd2
 --- /dev/null
 +++ b/crates/slot/src/music/player.rs
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,769 @@
 +//! Plays a disc into slot's own audio ring.
 +//!
 +//! Two threads: one reads and decodes about a second and a half ahead, so a
 +//! slow read off the card is not heard, and one feeds the ring. Neither touches
 +//! the codec, which has exactly one owner on this device.
++//!
++//! Times are always the song's own, however fast a book is being read.
 +
++use std::fs::File;
++use std::io::Read;
 +use std::path::{Path, PathBuf};
 +use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 +use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -37270,7 +38428,8 @@ index 0000000..77b55b4
 +use symphonia::core::formats::{FormatReader, SeekMode, SeekTo};
 +use symphonia::core::units::Time;
 +
-+use super::library;
++use super::library::{self, has_ext};
++use super::stretch::Stretch;
 +use crate::audio::{volume, Ring, OUTPUT_HZ};
 +use crate::resample::Resampler;
 +
@@ -37286,11 +38445,46 @@ index 0000000..77b55b4
 +const DARK_NAP: Duration = Duration::from_millis(40);
 +const DARK_IDLE_NAP: Duration = Duration::from_millis(200);
 +
-+#[derive(Copy, Clone)]
++/// An MP3 is never opened nearer its end than this, to have a frame to find.
++const TAIL: u32 = 16 * 1024;
++
++/// A song, or a chapter of a file with more of them.
++#[derive(Clone)]
++pub struct Cut {
++    pub path: PathBuf,
++    pub start: u32,
++    pub secs: Option<u32>,
++}
++
++/// Where to begin, and how fast.
++#[derive(Copy, Clone, PartialEq, Eq, Debug)]
++pub struct Start {
++    pub track: usize,
++    pub ms: u32,
++    /// Where that is in the file, or 0 when it is not known. Only an MP3 wants
++    /// it: one with no index can otherwise be read from the front or guessed at.
++    pub byte: u32,
++    /// As a percentage.
++    pub speed: u32,
++}
++
++impl Default for Start {
++    fn default() -> Start {
++        Start {
++            track: 0,
++            ms: 0,
++            byte: 0,
++            speed: 100,
++        }
++    }
++}
++
++#[derive(Copy, Clone, Default)]
 +struct Place {
 +    take: u32,
 +    track: usize,
 +    ms: u32,
++    byte: u32,
 +}
 +
 +#[derive(Default)]
@@ -37302,8 +38496,9 @@ index 0000000..77b55b4
 +    /// away, which is what makes a skip immediate with a second queued.
 +    take: AtomicU32,
 +    jump: Mutex<Option<Place>>,
-+    track: AtomicUsize,
-+    ms: AtomicU32,
++    /// What is being heard.
++    here: Mutex<Place>,
++    speed: AtomicU32,
 +    failed: AtomicBool,
 +    /// The screen is off.
 +    dark: AtomicBool,
@@ -37319,12 +38514,21 @@ index 0000000..77b55b4
 +        self.jump.lock().unwrap_or_else(|e| e.into_inner())
 +    }
 +
-+    fn go(&self, track: usize, ms: u32) {
++    fn here(&self) -> MutexGuard<'_, Place> {
++        self.here.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    fn go(&self, track: usize, ms: u32, byte: u32) {
 +        let mut jump = self.jump();
 +        let take = self.take.fetch_add(1, Ordering::AcqRel) + 1;
-+        *jump = Some(Place { take, track, ms });
-+        self.track.store(track, Ordering::Release);
-+        self.ms.store(ms, Ordering::Release);
++        let to = Place {
++            take,
++            track,
++            ms,
++            byte,
++        };
++        *jump = Some(to);
++        *self.here() = to;
 +        self.failed.store(false, Ordering::Release);
 +    }
 +
@@ -37368,12 +38572,20 @@ index 0000000..77b55b4
 +
 +impl Player {
 +    /// Loaded and holding at the first note, so the sound can start with the
-+    /// picture rather than a file open after it.
-+    pub fn load(songs: Vec<PathBuf>, ring: Arc<Ring>, volume: u8) -> Player {
++    /// picture rather than a file open after it. `book` is for one: it seeks in
++    /// an MP3 by the byte.
++    pub fn load(
++        songs: Vec<Cut>,
++        ring: Arc<Ring>,
++        volume: u8,
++        from: Start,
++        book: bool,
++    ) -> Player {
 +        let shared = Arc::new(Shared::default());
 +        shared.paused.store(true, Ordering::Release);
 +        shared.volume.store(volume, Ordering::Release);
-+        shared.go(0, 0);
++        shared.speed.store(from.speed, Ordering::Release);
++        shared.go(from.track, from.ms, from.byte);
 +        let hz = match ring.sample_rate() {
 +            0 => OUTPUT_HZ,
 +            hz => hz,
@@ -37384,7 +38596,7 @@ index 0000000..77b55b4
 +        let threads = [
 +            std::thread::Builder::new()
 +                .name("slot-music-read".into())
-+                .spawn(move || Reader::new(songs, a, tx, hz).run()),
++                .spawn(move || Reader::new(songs, a, tx, hz, book).run()),
 +            std::thread::Builder::new()
 +                .name("slot-music-feed".into())
 +                .spawn(move || feed(&b, &rx, &ring)),
@@ -37400,11 +38612,33 @@ index 0000000..77b55b4
 +    }
 +
 +    pub fn track(&self) -> usize {
-+        self.shared.track.load(Ordering::Acquire)
++        self.shared.here().track
 +    }
 +
 +    pub fn ms(&self) -> u32 {
-+        self.shared.ms.load(Ordering::Acquire)
++        self.shared.here().ms
++    }
++
++    /// Everything it takes to begin from here another time.
++    pub fn place(&self) -> Start {
++        let here = *self.shared.here();
++        Start {
++            track: here.track,
++            ms: here.ms,
++            byte: here.byte,
++            speed: self.speed(),
++        }
++    }
++
++    pub fn speed(&self) -> u32 {
++        self.shared.speed.load(Ordering::Acquire)
++    }
++
++    /// What is decoded already is for the old speed, so it goes back for it.
++    pub fn set_speed(&self, speed: u32) {
++        self.shared.speed.store(speed, Ordering::Release);
++        let here = *self.shared.here();
++        self.shared.go(here.track, here.ms, here.byte);
 +    }
 +
 +    pub fn paused(&self) -> bool {
@@ -37438,7 +38672,8 @@ index 0000000..77b55b4
 +    }
 +
 +    pub fn seek(&self, track: usize, ms: u32) {
-+        self.shared.go(track.min(self.tracks.saturating_sub(1)), ms);
++        let track = track.min(self.tracks.saturating_sub(1));
++        self.shared.go(track, ms, 0);
 +    }
 +}
 +
@@ -37455,11 +38690,14 @@ index 0000000..77b55b4
 +    format: Box<dyn FormatReader>,
 +    decoder: Box<dyn Decoder>,
 +    id: u32,
++    /// How far into the file the next packet is. Only right for an MP3, whose
++    /// packets are all there is between its tags.
++    byte: u32,
 +}
 +
 +impl Song {
-+    fn open(path: &Path) -> Result<Song, String> {
-+        let format = library::open(path)?.format;
++    fn open(path: &Path, from: u32) -> Result<Song, String> {
++        let format = library::open_from(path, from)?.format;
 +        let track = format
 +            .tracks()
 +            .iter()
@@ -37473,6 +38711,7 @@ index 0000000..77b55b4
 +            format,
 +            decoder,
 +            id,
++            byte: from,
 +        })
 +    }
 +
@@ -37502,6 +38741,7 @@ index 0000000..77b55b4
 +            if packet.track_id() != self.id {
 +                continue;
 +            }
++            self.byte = self.byte.saturating_add(packet.buf().len() as u32);
 +            let decoded = match self.decoder.decode(&packet) {
 +                Ok(d) => d,
 +                // One bad packet is a tick in the sound, not the end of it.
@@ -37523,7 +38763,8 @@ index 0000000..77b55b4
 +}
 +
 +struct Reader {
-+    songs: Vec<PathBuf>,
++    songs: Vec<Cut>,
++    book: bool,
 +    shared: Arc<Shared>,
 +    tx: SyncSender<Msg>,
 +    hz: u32,
@@ -37533,6 +38774,10 @@ index 0000000..77b55b4
 +    song: Option<Song>,
 +    /// Kept from one song to the next, so an album that runs together does.
 +    resampler: Option<(u32, Resampler)>,
++    /// The speed of what is being made, and what makes it that.
++    speed: u32,
++    stretch: Option<(u32, Stretch)>,
++    stretched: Vec<i16>,
 +    pending: Vec<i16>,
 +    bad: usize,
 +    resting: bool,
@@ -37541,20 +38786,26 @@ index 0000000..77b55b4
 +}
 +
 +impl Reader {
-+    fn new(songs: Vec<PathBuf>, shared: Arc<Shared>, tx: SyncSender<Msg>, hz: u32) -> Self {
++    fn new(
++        songs: Vec<Cut>,
++        shared: Arc<Shared>,
++        tx: SyncSender<Msg>,
++        hz: u32,
++        book: bool,
++    ) -> Self {
 +        Reader {
 +            songs,
++            book,
 +            shared,
 +            tx,
 +            hz,
-+            at: Place {
-+                take: 0,
-+                track: 0,
-+                ms: 0,
-+            },
++            at: Place::default(),
 +            made: 0,
 +            song: None,
 +            resampler: None,
++            speed: 100,
++            stretch: None,
++            stretched: Vec::new(),
 +            pending: Vec::new(),
 +            bad: 0,
 +            resting: true,
@@ -37580,8 +38831,10 @@ index 0000000..77b55b4
 +            let Some(song) = &mut self.song else {
 +                continue;
 +            };
++            let byte = song.byte;
 +            let more = match song.next(&mut stereo) {
 +                Ok(Some(rate)) => {
++                    self.at.byte = byte;
 +                    self.bad = 0;
 +                    self.convert(rate, &stereo, &mut out);
 +                    self.send(false)
@@ -37609,29 +38862,102 @@ index 0000000..77b55b4
 +    }
 +
 +    fn jump(&mut self, to: Place) {
-+        // Left and right on the same song need not open it again.
-+        if to.track != self.at.track || to.ms == 0 {
-+            self.song = None;
-+        }
++        let was = (self.file_ms(), self.at);
 +        self.at = to;
 +        self.made = 0;
++        self.speed = self.shared.speed.load(Ordering::Acquire);
 +        self.resampler = None;
++        self.stretch = None;
 +        self.pending.clear();
 +        self.bad = 0;
 +        self.resting = self.songs.is_empty();
-+        if to.ms > 0 && !self.resting && (self.song.is_some() || self.open()) {
-+            let sought = self.song.as_mut().map(|s| s.seek(to.ms));
++        if self.resting {
++            return;
++        }
++        // Left and right on the same song need not open it again.
++        let (now, before) = (&self.songs[to.track], &self.songs[was.1.track]);
++        let same = now.path == before.path;
++        let ms = now.start + to.ms;
++        if self.by_byte() {
++            self.song = None;
++            if to.byte == 0 && ms > 0 {
++                let from = (was.0, was.1.byte);
++                self.at.byte = self.guess(ms, if same { from } else { (0, 0) });
++            }
++            return;
++        }
++        if !same || ms == 0 {
++            self.song = None;
++        }
++        if ms > 0 && (self.song.is_some() || self.open()) {
++            let sought = self.song.as_mut().map(|s| s.seek(ms));
 +            if let Some(Err(e)) = sought {
 +                self.complain(&e);
-+                self.song = None;
-+                self.at.ms = 0;
++                self.start_over();
 +            }
 +        }
 +    }
 +
++    /// To the start of this song, when there was no going where it was asked. A
++    /// chapter with no start to go to is no use to anyone.
++    fn start_over(&mut self) {
++        self.song = None;
++        self.at.ms = 0;
++        let start = self.songs[self.at.track].start;
++        if start > 0 && self.open() {
++            if let Some(Err(e)) = self.song.as_mut().map(|s| s.seek(start)) {
++                self.complain(&e);
++                self.shared.failed.store(true, Ordering::Release);
++                self.resting = true;
++            }
++        }
++    }
++
++    fn by_byte(&self) -> bool {
++        self.book && has_ext(&self.songs[self.at.track].path, &["mp3"])
++    }
++
++    /// How far into the file what is being made is.
++    fn file_ms(&self) -> u32 {
++        let start = self.songs.get(self.at.track).map_or(0, |s| s.start);
++        start + self.at.ms + self.content_ms()
++    }
++
++    fn content_ms(&self) -> u32 {
++        (self.made * 10 * u64::from(self.speed) / u64::from(self.hz)) as u32
++    }
++
++    /// Where in an MP3 a time is, between what is known of it: its two ends, and
++    /// `from`, a time and its byte. To go over half a minute that is as good as
++    /// an index, however much the rate goes up and down elsewhere.
++    fn guess(&self, ms: u32, from: (u32, u32)) -> u32 {
++        let path = &self.songs[self.at.track].path;
++        let size = std::fs::metadata(path).map_or(0, |m| m.len());
++        let size = u32::try_from(size).unwrap_or(u32::MAX);
++        let cuts = self.songs.iter().filter(|s| s.path == *path);
++        let end = cuts.map(|s| s.start + s.secs.unwrap_or(0) * 1000).max();
++        let first = (0, tag_bytes(path));
++        let from = if from.1 > first.1 { from } else { first };
++        let (a, b) = match ms >= from.0 {
++            true => (from, (end.unwrap_or(0), size)),
++            false => (first, from),
++        };
++        let wide = u64::from(b.1.saturating_sub(a.1));
++        let long = u64::from(b.0.saturating_sub(a.0)).max(1);
++        let past = u64::from(ms - a.0).min(long);
++        let byte = a.1 + (wide * past / long) as u32;
++        byte.min(size.saturating_sub(TAIL)).max(1)
++    }
++
 +    fn open(&mut self) -> bool {
-+        match Song::open(&self.songs[self.at.track]) {
-+            Ok(song) => {
++        let path = &self.songs[self.at.track].path;
++        let by_byte = self.by_byte();
++        let from = if by_byte { self.at.byte } else { 0 };
++        match Song::open(path, from) {
++            Ok(mut song) => {
++                if by_byte && from == 0 {
++                    song.byte = tag_bytes(path);
++                }
 +                self.song = Some(song);
 +                true
 +            }
@@ -37650,15 +38976,27 @@ index 0000000..77b55b4
 +    }
 +
 +    fn complain(&self, e: &str) {
-+        eprintln!("slot: music: {}: {e}", self.songs[self.at.track].display());
++        eprintln!("slot: music: {}: {e}", self.songs[self.at.track].path.display());
++    }
++
++    /// The next song when it is the next chapter of the same file, and how long
++    /// this one is.
++    fn runs_on(&self, track: usize) -> Option<u32> {
++        let (this, next) = (self.songs.get(track)?, self.songs.get(track + 1)?);
++        (next.path == this.path && next.start > this.start).then(|| next.start - this.start)
 +    }
 +
 +    /// On to the next song. False once nothing is listening.
 +    fn finish_song(&mut self) -> bool {
 +        self.song = None;
++        // The file may end before its chapters say it does.
++        while self.runs_on(self.at.track).is_some() {
++            self.at.track += 1;
++        }
 +        if self.at.track + 1 < self.songs.len() {
 +            self.at.track += 1;
 +            self.at.ms = 0;
++            self.at.byte = 0;
 +            self.made = 0;
 +            return true;
 +        }
@@ -37667,6 +39005,23 @@ index 0000000..77b55b4
 +    }
 +
 +    fn convert(&mut self, rate: u32, stereo: &[i16], out: &mut Vec<i16>) {
++        if self.speed == 100 {
++            return self.resample(rate, stereo, out);
++        }
++        // Before the resampler, which then has only what is heard to do.
++        if !matches!(&self.stretch, Some((r, _)) if *r == rate) {
++            let speed = f64::from(self.speed) / 100.0;
++            self.stretch = Some((rate, Stretch::new(rate, speed)));
++        }
++        let mut stretched = std::mem::take(&mut self.stretched);
++        if let Some((_, stretch)) = &mut self.stretch {
++            stretch.process(stereo, &mut stretched);
++        }
++        self.resample(rate, &stretched, out);
++        self.stretched = stretched;
++    }
++
++    fn resample(&mut self, rate: u32, stereo: &[i16], out: &mut Vec<i16>) {
 +        if rate == self.hz {
 +            self.resampler = None;
 +            self.pending.extend_from_slice(stereo);
@@ -37685,10 +39040,14 @@ index 0000000..77b55b4
 +        let mut sent = 0;
 +        while self.pending.len() - sent >= CHUNK * 2 || (all && sent < self.pending.len()) {
 +            let end = (sent + CHUNK * 2).min(self.pending.len());
-+            let place = Place {
-+                ms: self.at.ms + (self.made * 1000 / u64::from(self.hz)) as u32,
-+                ..self.at
-+            };
++            let ms = self.at.ms + self.content_ms();
++            if let Some(long) = self.runs_on(self.at.track).filter(|long| ms >= *long) {
++                self.at.track += 1;
++                self.at.ms = ms - long;
++                self.made = 0;
++                continue;
++            }
++            let place = Place { ms, ..self.at };
 +            let sound = self.pending[sent..end].to_vec();
 +            self.made += (sound.len() / 2) as u64;
 +            sent = end;
@@ -37699,6 +39058,19 @@ index 0000000..77b55b4
 +        }
 +        self.pending.drain(..sent);
 +        true
++    }
++}
++
++/// The size of the tag an MP3 begins with, which may have a big picture in it.
++fn tag_bytes(path: &Path) -> u32 {
++    let mut head = [0; 10];
++    let read = File::open(path).and_then(|mut f| f.read_exact(&mut head));
++    match (read, head) {
++        (Ok(()), [b'I', b'D', b'3', _, _, _, a, b, c, d]) => {
++            let size = [a, b, c, d].iter().fold(0, |n, b| (n << 7) | u32::from(b & 0x7f));
++            size + 10
++        }
++        _ => 0,
 +    }
 +}
 +
@@ -37717,7 +39089,7 @@ index 0000000..77b55b4
 +            }
 +            Ok(Msg::End(take)) if !shared.stale(take) => {
 +                shared.paused.store(true, Ordering::Release);
-+                shared.go(0, 0);
++                shared.go(0, 0, 0);
 +            }
 +            Ok(Msg::End(_)) => {}
 +            Err(RecvTimeoutError::Timeout) => {
@@ -37746,8 +39118,11 @@ index 0000000..77b55b4
 +            }
 +            if !placed {
 +                placed = true;
-+                shared.track.store(place.track, Ordering::Release);
-+                shared.ms.store(place.ms, Ordering::Release);
++                let mut here = shared.here();
++                // A jump made since is where it is now.
++                if here.take == place.take {
++                    *here = place;
++                }
 +            }
 +            if shared.paused.load(Ordering::Acquire) && *gain == 0.0 {
 +                // An empty ring is meant here, not a fault to recover from.
@@ -37797,6 +39172,145 @@ index 0000000..77b55b4
 +        assert!(a[0].abs() < 50, "starts silent: {}", a[0]);
 +        assert!(a[1023] > 9_900, "ends full: {}", a[1023]);
 +        assert!(a.windows(3).all(|w| w[2] >= w[0]), "climbs all the way");
++    }
++}
+diff --git a/crates/slot/src/music/stretch.rs b/crates/slot/src/music/stretch.rs
+new file mode 100644
+index 0000000..97bd013
+--- /dev/null
++++ b/crates/slot/src/music/stretch.rs
+@@ -0,0 +1,133 @@
++//! Speech faster without its pitch going up. A hop at a time it skips ahead,
++//! looks close by for where the wave is most like what would have come next, and
++//! crossfades into it there, which is known as WSOLA.
++
++/// A hop must be longer than one turn of a low voice, and shorter than a sound.
++const HOP_S: f32 = 0.015;
++const REACH_S: f32 = 0.010;
++/// The first look is at one sample in this many.
++const COARSE: usize = 4;
++
++pub struct Stretch {
++    speed: f64,
++    hop: usize,
++    reach: usize,
++    stereo: Vec<f32>,
++    mono: Vec<f32>,
++    /// What would follow the last hop, in frames from the start of `stereo`.
++    next: usize,
++    /// Where the next hop should be read from, to keep time.
++    ideal: f64,
++}
++
++impl Stretch {
++    pub fn new(rate: u32, speed: f64) -> Stretch {
++        let frames = |s: f32| ((s * rate as f32) as usize / COARSE).max(2) * COARSE;
++        Stretch {
++            speed,
++            hop: frames(HOP_S),
++            reach: frames(REACH_S),
++            stereo: Vec::new(),
++            mono: Vec::new(),
++            next: 0,
++            ideal: 0.0,
++        }
++    }
++
++    pub fn process(&mut self, src: &[i16], out: &mut Vec<i16>) {
++        out.clear();
++        for f in src.chunks_exact(2) {
++            let (l, r) = (f32::from(f[0]), f32::from(f[1]));
++            self.stereo.extend([l, r]);
++            self.mono.push(l + r);
++        }
++        loop {
++            let ideal = self.ideal as usize;
++            let need = self.next.max(ideal + self.reach + COARSE) + self.hop;
++            if need > self.mono.len() {
++                break;
++            }
++            let to = self.best(ideal);
++            for i in 0..self.hop {
++                let x = (i as f32 + 0.5) / self.hop as f32;
++                let w = x * x * (3.0 - 2.0 * x);
++                for side in 0..2 {
++                    let was = self.stereo[(self.next + i) * 2 + side];
++                    let now = self.stereo[(to + i) * 2 + side];
++                    out.push((was + (now - was) * w) as i16);
++                }
++            }
++            self.next = to + self.hop;
++            self.ideal += self.hop as f64 * self.speed;
++        }
++        let done = self.next.min((self.ideal as usize).saturating_sub(self.reach));
++        let done = done.min(self.mono.len());
++        self.stereo.drain(..done * 2);
++        self.mono.drain(..done);
++        self.next -= done;
++        self.ideal -= done as f64;
++    }
++
++    fn best(&self, ideal: usize) -> usize {
++        let from = ideal.saturating_sub(self.reach);
++        let to = ideal + self.reach;
++        let sum = |at: usize| self.mono[at..at + COARSE].iter().sum::<f32>();
++        let few = |at: usize, n: usize| -> Vec<f32> {
++            (0..n / COARSE).map(|i| sum(at + i * COARSE)).collect()
++        };
++        let want = few(self.next, self.hop);
++        let near = few(from, to - from + self.hop);
++        let rough = (0..=near.len() - want.len())
++            .map(|i| (i, alike(&want, &near[i..i + want.len()])))
++            .max_by(|a, b| a.1.total_cmp(&b.1))
++            .map_or(ideal, |(i, _)| from + i * COARSE);
++
++        let want = &self.mono[self.next..self.next + self.hop];
++        (rough.saturating_sub(COARSE - 1)..rough + COARSE)
++            .map(|at| (at, alike(want, &self.mono[at..at + self.hop])))
++            .max_by(|a, b| a.1.total_cmp(&b.1))
++            .map_or(rough, |(at, _)| at)
++    }
++}
++
++fn alike(a: &[f32], b: &[f32]) -> f32 {
++    let (mut dot, mut power) = (0.0, 1.0);
++    for (x, y) in a.iter().zip(b) {
++        dot += x * y;
++        power += y * y;
++    }
++    dot / power.sqrt()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn it_is_shorter_and_sounds_the_same() {
++        const HZ: usize = 44_100;
++        let wave = |i: usize| {
++            let t = i as f32 / HZ as f32 * std::f32::consts::TAU;
++            ((t * 220.0).sin() * 9_000.0 + (t * 440.0).sin() * 3_000.0) as i16
++        };
++        let src: Vec<i16> = (0..HZ * 8).flat_map(|i| [wave(i); 2]).collect();
++        for speed in [1.2, 1.5, 1.8, 2.0, 2.5, 3.0, 3.5] {
++            let mut s = Stretch::new(HZ as u32, speed);
++            let (mut all, mut out) = (Vec::new(), Vec::new());
++            for packet in src.chunks(1024 * 2) {
++                s.process(packet, &mut out);
++                all.extend_from_slice(&out);
++            }
++            let secs = all.len() as f64 / 2.0 / HZ as f64;
++            assert!((secs - 8.0 / speed).abs() < 0.06, "{speed}: {secs} s");
++
++            let left: Vec<i16> = all.iter().step_by(2).copied().collect();
++            let rises = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
++            let pitch = rises as f64 / secs;
++            assert!((pitch - 220.0).abs() < 3.0, "{speed}: {pitch} Hz");
++            // A join that does not fit is a step no smooth wave takes.
++            let jump = left.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])).abs());
++            assert!(jump.max().unwrap_or(0) < 900, "{speed}: it clicks");
++        }
 +    }
 +}
 diff --git a/crates/slot/src/music/words.rs b/crates/slot/src/music/words.rs
@@ -38301,10 +39815,10 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..d5b87b9
+index 0000000..dc3fe3a
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,1059 @@
+@@ -0,0 +1,1204 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -38400,7 +39914,7 @@ index 0000000..d5b87b9
 +    let root = common::tmp_root_with_carts(&["Emerald", "Golden Sun"]);
 +    common::clocked(root.path());
 +    if music {
-+        for dir in ["Music", "Playlists"] {
++        for dir in ["Music", "Playlists", "Audiobooks"] {
 +            copy(&card.join(dir), &root.path().join(dir));
 +        }
 +    }
@@ -39023,7 +40537,9 @@ index 0000000..d5b87b9
 +        (Btn::Down, Carousel::Cds),
 +        (Btn::Down, Carousel::Songs),
 +        (Btn::Down, Carousel::Playlists),
++        (Btn::Down, Carousel::Audiobooks),
 +        (Btn::Down, Carousel::Games),
++        (Btn::Up, Carousel::Audiobooks),
 +        (Btn::Up, Carousel::Playlists),
 +        (Btn::Up, Carousel::Songs),
 +        (Btn::Up, Carousel::Cds),
@@ -39245,6 +40761,7 @@ index 0000000..d5b87b9
 +    let _one = lock();
 +    let Some(mut r) = rig(true) else { return };
 +    r.deck(Btn::Up);
++    r.deck(Btn::Up);
 +    r.settle();
 +    assert_eq!(r.carousel(), Carousel::Playlists);
 +    assert_eq!(r.f.music().titles(), ["夜のドライブ", "By hand", "Lost", "Written on a PC"]);
@@ -39284,7 +40801,12 @@ index 0000000..d5b87b9
 +    r.press(Btn::B);
 +    r.press(Btn::B);
 +    r.run(0.3);
-+    for at in [Carousel::Cds, Carousel::Playlists, Carousel::Games] {
++    for at in [
++        Carousel::Cds,
++        Carousel::Playlists,
++        Carousel::Audiobooks,
++        Carousel::Games,
++    ] {
 +        r.deck(Btn::Down);
 +        assert_eq!(r.carousel(), at);
 +    }
@@ -39318,14 +40840,17 @@ index 0000000..d5b87b9
 +    r.press(Btn::Down);
 +    assert_eq!(r.f.app().quick_menu(), Some(QuickRow::CarouselPlaylists));
 +    r.press(Btn::Right);
-+    assert_eq!(r.f.app().carousels(), [Carousel::Playlists]);
++    r.press(Btn::Down);
++    assert_eq!(r.f.app().quick_menu(), Some(QuickRow::CarouselAudiobooks));
++    r.press(Btn::Right);
++    assert_eq!(r.f.app().carousels(), [Carousel::Audiobooks]);
 +    r.press(Btn::B);
 +    r.press(Btn::B);
 +    r.run(0.3);
 +    r.deck(Btn::Down);
 +    assert_eq!(
 +        r.carousel(),
-+        Carousel::Playlists,
++        Carousel::Audiobooks,
 +        "and there is nowhere to go"
 +    );
 +}
@@ -39363,6 +40888,140 @@ index 0000000..d5b87b9
 +    r.press(Btn::A);
 +    r.run(0.5);
 +    assert!(r.quiet(0.2), "and pauses as quickly as ever");
++}
++
++impl Rig {
++    /// Turned off and on again, with nothing said first.
++    fn again(&mut self) {
++        let platform = SimPlatform::at(self.root.path().to_path_buf());
++        self.f = Frontend::boot_with(Box::new(platform), Box::new(self.sink.clone()));
++        self.f.upload_faces(&mut self.c);
++        self.run(0.5);
++        self.settle();
++    }
++
++    fn speed(&self) -> u32 {
++        self.f.music().speed().expect("a book is in")
++    }
++}
++
++#[test]
++fn a_book_goes_on_from_where_it_was_as_fast_as_it_was() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    r.deck(Btn::Up);
++    assert_eq!(r.carousel(), Carousel::Audiobooks);
++    r.settle();
++    r.play("The Long Walk");
++    r.shot("40 a book");
++    assert!(near(r.pitch(0.4), 330.0), "{} Hz", r.pitch(0.4));
++    assert_eq!((r.track(), r.speed()), (0, 100));
++
++    // Half a minute at a time, and over the end of a chapter.
++    r.press(Btn::R1);
++    r.run(0.5);
++    assert!((30_000..34_000).contains(&r.ms()), "{} ms", r.ms());
++    r.press(Btn::R1);
++    r.run(0.6);
++    assert_eq!(r.track(), 1, "the second chapter");
++    assert!((20_000..26_000).contains(&r.ms()), "{} ms", r.ms());
++    assert!(near(r.pitch(0.4), 440.0), "{} Hz", r.pitch(0.4));
++    r.press(Btn::L1);
++    r.run(0.6);
++    assert_eq!(r.track(), 0, "and back over it");
++    assert!(near(r.pitch(0.4), 330.0), "{} Hz", r.pitch(0.4));
++    r.press(Btn::R1);
++
++    for speed in [120, 150, 180, 200, 250, 300, 350] {
++        r.press(Btn::Select);
++        r.run(0.5);
++        assert_eq!(r.speed(), speed);
++        let from = r.ms();
++        r.run(1.0);
++        let gone = (r.ms() - from) as f32 / 10.0;
++        assert!((gone - speed as f32).abs() < 25.0, "{speed}%: {gone}%");
++        assert!(near(r.pitch(0.8), 440.0), "{speed}%: {} Hz", r.pitch(0.8));
++        if speed == 150 {
++            r.shot("41 a book faster");
++        }
++        if speed == 200 {
++            // Or the rest would run into the next chapter.
++            r.press(Btn::L1);
++        }
++    }
++    r.press(Btn::Select);
++    r.press(Btn::Select);
++    r.press(Btn::Select);
++    r.run(0.5);
++    assert_eq!(r.speed(), 150, "round to the slowest and up");
++
++    r.press(Btn::A);
++    r.run(0.3);
++    let (track, ms) = (r.track(), r.ms());
++    assert_eq!(track, 1);
++    r.again();
++    r.deck(Btn::Up);
++    r.settle();
++    let music = r.f.music();
++    let front = music.titles().swap_remove(music.index());
++    assert!(front.contains("The Long Walk"), "{front} is in front");
++    r.shot("42 books");
++    r.press(Btn::A);
++    while !matches!(r.view(), View::Playing(t) if t > 0.3) {
++        r.run(DT);
++    }
++    assert_eq!((r.track(), r.speed()), (track, 150));
++    let on = i64::from(r.ms()) - i64::from(ms);
++    assert!((-100..1_200).contains(&on), "{on} ms from where it was");
++    r.run(0.5);
++    assert!(near(r.pitch(0.4), 440.0), "{} Hz", r.pitch(0.4));
++
++    // Into the next chapter by itself, which is the same file.
++    r.press(Btn::Right);
++    r.press(Btn::A);
++    r.run(0.5);
++    assert_eq!(r.track(), 2);
++    assert!(near(r.pitch(0.4), 550.0), "{} Hz", r.pitch(0.4));
++}
++
++#[test]
++fn a_book_of_mp3s_goes_on_from_the_same_word() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    r.deck(Btn::Up);
++    r.settle();
++    // Each file is a tone that climbs, so its pitch says how far in it is.
++    r.play("Climbing");
++    let at = |r: &Rig| (r.pitch(0.1) - 300.0) / 10.0;
++    for b in [Btn::R1, Btn::R1, Btn::L1] {
++        r.press(b);
++        r.run(0.6);
++        let (heard, shown) = (at(&r), r.ms() as f32 / 1000.0);
++        assert!((heard - shown).abs() < 2.5, "{shown} s sounds like {heard}");
++    }
++    r.hold(Btn::R1, 1.5);
++    r.run(0.5);
++    assert_eq!(r.track(), 1, "held, it goes on into the second file");
++    r.run(1.0);
++    r.press(Btn::A);
++    r.run(0.3);
++    let heard = at(&r);
++    let (track, ms) = (r.track(), r.ms());
++    r.shot("43 a book of files");
++
++    r.again();
++    r.deck(Btn::Up);
++    r.settle();
++    r.press(Btn::A);
++    while !matches!(r.view(), View::Playing(t) if t > 0.4) {
++        r.run(DT);
++    }
++    assert_eq!(r.track(), track);
++    assert!(r.ms() >= ms.saturating_sub(100), "{} after {ms}", r.ms());
++    let now = at(&r);
++    assert!((now - heard).abs() < 1.5, "left at {heard} s, back at {now}");
 +}
 diff --git a/crates/slot/tests/quick_menu.rs b/crates/slot/tests/quick_menu.rs
 index af33030..58d9720 100644

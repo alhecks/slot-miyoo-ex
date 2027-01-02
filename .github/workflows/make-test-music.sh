@@ -102,4 +102,45 @@ printf 'E:\\Music\\three tones\\B.FLAC\r\nE:\\Music\\Come On\\01.flac\r\n' >"$p/
 printf 'Music/Three Tones/c.mp3\n' >"$p/By hand.m3u8"
 printf 'Music/Not On The Card/1.flac\n' >"$p/Lost.m3u8"
 
+# A book in one file, each chapter a tone of its own, and one in two files with
+# a bit rate that varies. Those climb ten hertz a second from 300, so what is
+# heard says where it is.
+b="$out/Audiobooks"
+mkdir -p "$b/Ann Author" "$b/Climbing"
+art "$tmp/book.jpg" 800x800 0x003566 0xffd60a
+cat >"$tmp/chapters.txt" <<'LIST'
+;FFMETADATA1
+title=The Long Walk
+album=The Long Walk
+artist=Ann Author
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=40000
+title=Setting Out
+[CHAPTER]
+TIMEBASE=1/1000
+START=40000
+END=80000
+title=The Middle, Where It Rains
+[CHAPTER]
+TIMEBASE=1/1000
+START=80000
+END=120000
+title=Home
+LIST
+ffmpeg -v error -y \
+	-f lavfi -i "sine=frequency=330:sample_rate=22050:duration=40" \
+	-f lavfi -i "sine=frequency=440:sample_rate=22050:duration=40" \
+	-f lavfi -i "sine=frequency=550:sample_rate=22050:duration=40" \
+	-i "$tmp/chapters.txt" -i "$tmp/book.jpg" \
+	-filter_complex "[0][1][2]concat=n=3:v=0:a=1,volume=6[a]" \
+	-map "[a]" -map 4:v -map_metadata 3 -map_chapters 3 -c:v copy -disposition:v attached_pic \
+	-c:a aac -b:a 64k -f ipod "$b/Ann Author/The Long Walk.m4b"
+for n in 1 2; do
+	ffmpeg -v error -y -f lavfi -i "aevalsrc=exprs='0.5*sin(2*PI*(300*t+5*t*t))+0.005*random(0)*gt(t\\,30)':s=44100:d=70" \
+		-metadata title="Climbing" -metadata album="Climbing" -metadata artist="Bea Reader" \
+		-metadata track="$n" -q:a 5 "$b/Climbing/0$n.mp3"
+done
+
 find "$out" -type f | sort
