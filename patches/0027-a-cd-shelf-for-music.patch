@@ -382,6 +382,21 @@ index 2b2107e..8aa7eb7 100644
  #[cfg(test)]
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
+diff --git a/crates/slot-input/src/gesture.rs b/crates/slot-input/src/gesture.rs
+index 0915b15..b0fe7b7 100644
+--- a/crates/slot-input/src/gesture.rs
++++ b/crates/slot-input/src/gesture.rs
+@@ -218,6 +218,10 @@ impl Gestures {
+         self.context = context;
+     }
+ 
++    pub fn holds(&self, b: Btn) -> bool {
++        self.pressed.contains(&b)
++    }
++
+     pub fn observe(&mut self, ev: RawEvent) {
+         match ev {
+             RawEvent::Down(b) if !self.pressed.contains(&b) => self.pressed.push(b),
 diff --git a/crates/slot-power/src/device.rs b/crates/slot-power/src/device.rs
 index fb49006..71584ec 100644
 --- a/crates/slot-power/src/device.rs
@@ -31680,9 +31695,22 @@ literal 0
 HcmV?d00001
 
 diff --git a/crates/slot-ui/src/lib.rs b/crates/slot-ui/src/lib.rs
-index 768e67a..014bb41 100644
+index 768e67a..844be03 100644
 --- a/crates/slot-ui/src/lib.rs
 +++ b/crates/slot-ui/src/lib.rs
+@@ -65,9 +65,9 @@ pub use link_art::{
+ };
+ pub use plate::{
+     arrows_hint_coloured, arrows_hint_face, arrows_hint_width, cap_width, centred_hints,
+-    hint_coloured, hint_face, hint_quad, hint_row, hint_width, title_face, title_line_face,
+-    word_face, word_ink, word_width, Hint, UndoFace, ARROW_GAP, CAP, CAP_GAP, HINT_EDGE, HINT_GAP,
+-    HINT_H, LEGEND_GAP, TITLE_H, TITLE_LINE_H, TITLE_W,
++    chord_arrows_face, hint_coloured, hint_face, hint_quad, hint_row, hint_width, title_face,
++    title_line_face, word_face, word_ink, word_width, Hint, UndoFace, ARROW_GAP, CAP, CAP_GAP,
++    HINT_EDGE, HINT_GAP, HINT_H, LEGEND_GAP, TITLE_H, TITLE_LINE_H, TITLE_W,
+ };
+ pub use polaroids::{photo_face, PhotoFace, Polaroids, DOT, LEGEND, PHOTO_H, PHOTO_W};
+ pub use power_menu::{menu_detail_face, menu_face, PowerChoice, MENU_PAD};
 @@ -88,8 +88,9 @@ pub use shell::{
  };
  pub use silhouette::{gb_silhouette, silhouette, GbShell};
@@ -31695,6 +31723,34 @@ index 768e67a..014bb41 100644
  };
  pub use sticker::{
      draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
+diff --git a/crates/slot-ui/src/plate.rs b/crates/slot-ui/src/plate.rs
+index ac7b174..39040f8 100644
+--- a/crates/slot-ui/src/plate.rs
++++ b/crates/slot-ui/src/plate.rs
+@@ -236,6 +236,23 @@ pub fn arrows_hint_face(label: &str) -> UndoFace {
+     arrows_hint_coloured(label, INK)
+ }
+ 
++/// The arrows with a button to hold first.
++pub fn chord_arrows_face(key: &str, label: &str) -> UndoFace {
++    let arrows = arrows_hint_face(label);
++    let cap_w = cap_width(key);
++    let mut cap: Vec<u8> = [INK[0], INK[1], INK[2], 255].repeat((cap_w * CAP) as usize);
++    if let Some(font) = text::label_font() {
++        let layout = text::fit(font, key, cap_w as f32, 1, KEY_PX, KEY_PX);
++        text::draw_centred(&mut cap, cap_w, CAP, &layout, CAP_INK);
++    }
++    let w = cap_w + ARROW_GAP + arrows.w;
++    let mut rgba = vec![0u8; (w * HINT_H * 4) as usize];
++    blit(&mut rgba, w, &cap, cap_w, CAP, 0, (HINT_H - CAP) / 2);
++    let x = cap_w + ARROW_GAP;
++    blit(&mut rgba, w, &arrows.rgba, arrows.w, HINT_H, x, 0);
++    UndoFace { rgba, w, h: HINT_H }
++}
++
+ pub fn arrows_hint_coloured(label: &str, ink: [u8; 3]) -> UndoFace {
+     let w = arrows_hint_width(label);
+     let mut rgba = vec![0u8; (w * HINT_H * 4) as usize];
 diff --git a/crates/slot-ui/src/quick_menu.rs b/crates/slot-ui/src/quick_menu.rs
 index c5e910f..4d09133 100644
 --- a/crates/slot-ui/src/quick_menu.rs
@@ -34186,10 +34242,10 @@ index 82029ca..e843036 100644
  pub mod session;
 diff --git a/crates/slot/src/music/books.rs b/crates/slot/src/music/books.rs
 new file mode 100644
-index 0000000..df33a24
+index 0000000..da5559d
 --- /dev/null
 +++ b/crates/slot/src/music/books.rs
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,513 @@
 +//! The audiobooks on the card, and the place kept in each. A book is one file in
 +//! `Audiobooks`, or a folder of them, which may be in a folder for its author.
 +
@@ -34218,16 +34274,20 @@ index 0000000..df33a24
 +const MP4: [&str; 3] = ["m4b", "m4a", "mp4"];
 +const PARTS: [&str; 4] = ["part", "disc", "disk", "cd"];
 +
-+/// As a percentage, in the order SELECT goes through them.
++/// As a percentage, slowest first.
 +const SPEEDS: [u32; 8] = [100, 120, 150, 180, 200, 250, 300, 350];
 +
 +/// A file this long with no chapters of its own gets somewhere to jump to.
 +const LONG_S: u32 = 60 * 60;
 +const MARK_S: u32 = 10 * 60;
 +
-+pub fn faster(speed: u32) -> u32 {
-+    let next = SPEEDS.iter().find(|s| **s > speed);
-+    *next.unwrap_or(&SPEEDS[0])
++/// The next speed up or down, which is the same one at either end.
++pub fn paced(speed: u32, faster: bool) -> u32 {
++    let next = match faster {
++        true => SPEEDS.iter().find(|s| **s > speed),
++        false => SPEEDS.iter().rev().find(|s| **s < speed),
++    };
++    next.copied().unwrap_or(speed)
 +}
 +
 +pub fn speed_name(speed: u32) -> String {
@@ -34411,7 +34471,9 @@ index 0000000..df33a24
 +            tracks.push(Arc::new(Track {
 +                path: path.to_path_buf(),
 +                title: c.title.trim().to_string(),
-+                secs: end.map(|e| e.saturating_sub(c.ms) / 1000).filter(|s| *s > 0),
++                secs: end
++                    .map(|e| e.saturating_sub(c.ms) / 1000)
++                    .filter(|s| *s > 0),
 +                artist: artist.clone(),
 +                album: title.clone(),
 +                by: artist.clone(),
@@ -34526,7 +34588,9 @@ index 0000000..df33a24
 +}
 +
 +fn written(k: &Kept) -> String {
-+    let Kept { ms, byte, speed, .. } = k;
++    let Kept {
++        ms, byte, speed, ..
++    } = k;
 +    format!("{speed}\t{ms}\t{byte}\t{}\t{}\n", k.id, k.file)
 +}
 +
@@ -34667,15 +34731,23 @@ index 0000000..df33a24
 +    }
 +
 +    #[test]
-+    fn speeds_go_round() {
++    fn speeds_stop_at_both_ends() {
 +        let mut speed = 100;
 +        let mut names = Vec::new();
 +        for _ in 0..SPEEDS.len() {
 +            names.push(speed_name(speed));
-+            speed = faster(speed);
++            speed = paced(speed, true);
 +        }
-+        assert_eq!(speed, 100);
-+        assert_eq!(names, ["1x", "1.2x", "1.5x", "1.8x", "2x", "2.5x", "3x", "3.5x"]);
++        assert_eq!(speed, 350);
++        for down in SPEEDS.iter().rev().skip(1) {
++            speed = paced(speed, false);
++            assert_eq!(speed, *down);
++        }
++        assert_eq!(paced(speed, false), 100);
++        assert_eq!(
++            names,
++            ["1x", "1.2x", "1.5x", "1.8x", "2x", "2.5x", "3x", "3.5x"]
++        );
 +    }
 +
 +    #[test]
@@ -35483,10 +35555,10 @@ index 0000000..3f9b2ac
 +}
 diff --git a/crates/slot/src/music/frames.rs b/crates/slot/src/music/frames.rs
 new file mode 100644
-index 0000000..6aac8ee
+index 0000000..d20ec06
 --- /dev/null
 +++ b/crates/slot/src/music/frames.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,199 @@
 +//! Finding a time in an MP3, which has no index worth the name. Its frames each
 +//! say how long they are, so from a place whose time is known the way to another
 +//! near it can be counted, and only a long way is guessed at.
@@ -35634,10 +35706,7 @@ index 0000000..6aac8ee
 +    let hz = [44_100, 48_000, 32_000].get(usize::from((head[2] >> 2) & 3))? / slower;
 +    let pad = u32::from((head[2] >> 1) & 1);
 +    let bytes = samples / 8 * rate / hz + pad;
-+    Some((
-+        bytes as usize,
-+        f64::from(samples) * 1000.0 / f64::from(hz),
-+    ))
++    Some((bytes as usize, f64::from(samples) * 1000.0 / f64::from(hz)))
 +}
 +
 +#[cfg(test)]
@@ -36982,10 +37051,10 @@ index 0000000..d8b6440
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..0bd6b5f
+index 0000000..264acb1
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1622 @@
+@@ -0,0 +1,1643 @@
 +//! The shelves beside the games, of CDs, of songs by artist, of playlists and of
 +//! audiobooks, and the player that what is on them goes into. It gets its cases
 +//! ready as soon as there is no game to be in the way of, and gives everything
@@ -37015,7 +37084,10 @@ index 0000000..0bd6b5f
 +use slot_gfx::{out_h, Canvas, Compositor, Draw, TexId};
 +use slot_input::{Action, Btn, Millis};
 +use slot_store::{Carousel, ScrollSound};
-+use slot_ui::{arrows_hint_face, ease, hint_face, repeat_gap, UndoFace, OMEGA, REPEAT_DELAY_MS};
++use slot_ui::{
++    arrows_hint_face, chord_arrows_face, ease, hint_face, repeat_gap, UndoFace, OMEGA,
++    REPEAT_DELAY_MS,
++};
 +
 +use crate::app::App;
 +use crate::audio::{Ring, Sfx};
@@ -37410,7 +37482,9 @@ index 0000000..0bd6b5f
 +    }
 +
 +    fn in_book(&self) -> bool {
-+        self.loaded.as_ref().is_some_and(|l| l.detail.book.is_some())
++        self.loaded
++            .as_ref()
++            .is_some_and(|l| l.detail.book.is_some())
 +    }
 +
 +    /// A game is starting. It needs the ring to itself and every byte this has.
@@ -37672,6 +37746,23 @@ index 0000000..0bd6b5f
 +        }
 +    }
 +
++    /// A book a step faster or slower. False when there is none in front, and
++    /// the buttons are for something else.
++    pub fn pace(&mut self, faster: bool) -> bool {
++        let Some(l) = self.loaded.as_ref().filter(|l| l.detail.book.is_some()) else {
++            return false;
++        };
++        if !matches!(self.view, View::Playing(_)) {
++            return false;
++        }
++        let speed = books::paced(l.player.speed(), faster);
++        if speed != l.player.speed() {
++            l.player.set_speed(speed);
++            self.keep();
++        }
++        true
++    }
++
 +    fn control_book(&mut self, btn: Btn) {
 +        let Some(l) = &self.loaded else {
 +            return;
@@ -37679,10 +37770,6 @@ index 0000000..0bd6b5f
 +        let by = match btn {
 +            Btn::L1 => -BOOK_SEEK_MS,
 +            Btn::R1 => BOOK_SEEK_MS,
-+            Btn::Select => {
-+                l.player.set_speed(books::faster(l.player.speed()));
-+                return self.keep();
-+            }
 +            _ => return,
 +        };
 +        if let Some((track, ms)) = moved(&l.detail, l.player.place(), by) {
@@ -38148,7 +38235,7 @@ index 0000000..0bd6b5f
 +            Some(t) => [&t.artist, &t.album],
 +            None => [&l.detail.artist, &l.detail.title],
 +        };
-+        // A book's speed is beside its name, with the button for it.
++        // A book's speed is beside its name, with the buttons for it.
 +        let speed = self.speed.map_or(0.0, |(_, _, w)| w + 12.0);
 +        for (text, y, room) in [(under[0], 68.0, room), (under[1], 94.0, room - speed)] {
 +            if let Some(line) = self.words.line(c, text, 17, SOFT, Some(room)) {
@@ -38233,7 +38320,7 @@ index 0000000..0bd6b5f
 +        }
 +        self.shed.extend(self.speed.take().map(|(_, tex, _)| tex));
 +        self.speed = now.map(|of| {
-+            let f = hint_face("SELECT", &books::speed_name(of));
++            let f = chord_arrows_face("SEL", &books::speed_name(of));
 +            (of, c.create_texture(f.w, f.h, &f.rgba), f.w as f32)
 +        });
 +    }
@@ -38500,7 +38587,10 @@ index 0000000..0bd6b5f
 +    let places = Places::load(root);
 +    let last = |d: &Disc| places.last() == Some(books::id(root, d).as_str());
 +    let at = shelf.iter().position(last);
-+    if tx.send(Made::Names(Carousel::Audiobooks, names, at)).is_err() {
++    if tx
++        .send(Made::Names(Carousel::Audiobooks, names, at))
++        .is_err()
++    {
 +        return;
 +    }
 +    cache::prune(root, discs.iter().chain(&shelf));
@@ -38610,10 +38700,10 @@ index 0000000..0bd6b5f
 +}
 diff --git a/crates/slot/src/music/player.rs b/crates/slot/src/music/player.rs
 new file mode 100644
-index 0000000..f34ab80
+index 0000000..94dcbfe
 --- /dev/null
 +++ b/crates/slot/src/music/player.rs
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,728 @@
 +//! Plays a disc into slot's own audio ring.
 +//!
 +//! Two threads: one reads and decodes about a second and a half ahead, so a
@@ -38779,13 +38869,7 @@ index 0000000..f34ab80
 +    /// Loaded and holding at the first note, so the sound can start with the
 +    /// picture rather than a file open after it. `book` is for one: it seeks in
 +    /// an MP3 by the byte.
-+    pub fn load(
-+        songs: Vec<Cut>,
-+        ring: Arc<Ring>,
-+        volume: u8,
-+        from: Start,
-+        book: bool,
-+    ) -> Player {
++    pub fn load(songs: Vec<Cut>, ring: Arc<Ring>, volume: u8, from: Start, book: bool) -> Player {
 +        let shared = Arc::new(Shared::default());
 +        shared.paused.store(true, Ordering::Release);
 +        shared.volume.store(volume, Ordering::Release);
@@ -38991,13 +39075,7 @@ index 0000000..f34ab80
 +}
 +
 +impl Reader {
-+    fn new(
-+        songs: Vec<Cut>,
-+        shared: Arc<Shared>,
-+        tx: SyncSender<Msg>,
-+        hz: u32,
-+        book: bool,
-+    ) -> Self {
++    fn new(songs: Vec<Cut>, shared: Arc<Shared>, tx: SyncSender<Msg>, hz: u32, book: bool) -> Self {
 +        Reader {
 +            songs,
 +            book,
@@ -39166,7 +39244,10 @@ index 0000000..f34ab80
 +    }
 +
 +    fn complain(&self, e: &str) {
-+        eprintln!("slot: music: {}: {e}", self.songs[self.at.track].path.display());
++        eprintln!(
++            "slot: music: {}: {e}",
++            self.songs[self.at.track].path.display()
++        );
 +    }
 +
 +    /// The next song when it is the next chapter of the same file, and how long
@@ -39353,10 +39434,10 @@ index 0000000..f34ab80
 +}
 diff --git a/crates/slot/src/music/stretch.rs b/crates/slot/src/music/stretch.rs
 new file mode 100644
-index 0000000..97bd013
+index 0000000..e2f5c9e
 --- /dev/null
 +++ b/crates/slot/src/music/stretch.rs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,137 @@
 +//! Speech faster without its pitch going up. A hop at a time it skips ahead,
 +//! looks close by for where the wave is most like what would have come next, and
 +//! crossfades into it there, which is known as WSOLA.
@@ -39419,7 +39500,9 @@ index 0000000..97bd013
 +            self.next = to + self.hop;
 +            self.ideal += self.hop as f64 * self.speed;
 +        }
-+        let done = self.next.min((self.ideal as usize).saturating_sub(self.reach));
++        let done = self
++            .next
++            .min((self.ideal as usize).saturating_sub(self.reach));
 +        let done = done.min(self.mono.len());
 +        self.stereo.drain(..done * 2);
 +        self.mono.drain(..done);
@@ -39485,7 +39568,9 @@ index 0000000..97bd013
 +            let pitch = rises as f64 / secs;
 +            assert!((pitch - 220.0).abs() < 3.0, "{speed}: {pitch} Hz");
 +            // A join that does not fit is a step no smooth wave takes.
-+            let jump = left.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])).abs());
++            let jump = left
++                .windows(2)
++                .map(|w| (i32::from(w[1]) - i32::from(w[0])).abs());
 +            assert!(jump.max().unwrap_or(0) < 900, "{speed}: it clicks");
 +        }
 +    }
@@ -39766,7 +39851,7 @@ index 0000000..d9f24cc
 +    Duration::ZERO
 +}
 diff --git a/crates/slot/src/session.rs b/crates/slot/src/session.rs
-index 03e192f..77f545d 100644
+index 03e192f..0249339 100644
 --- a/crates/slot/src/session.rs
 +++ b/crates/slot/src/session.rs
 @@ -16,6 +16,7 @@ use crate::core::{open_core, Opened};
@@ -39845,7 +39930,23 @@ index 03e192f..77f545d 100644
          let mut entries = self.app.binding_table().entries();
          if self.app.repair_offered() {
              let chord = Chord {
-@@ -250,6 +282,17 @@ impl Session {
+@@ -210,6 +242,15 @@ impl Session {
+                     continue;
+                 }
+             }
++            // Before the gestures, which would dim the blue instead, and only
++            // within a moment of SELECT going down.
++            if let RawEvent::Down(b @ (Btn::Left | Btn::Right)) = ev {
++                let held = self.gestures.holds(Btn::Select) && self.music_shown();
++                if held && self.music.pace(b == Btn::Right) {
++                    self.gestures.observe(ev);
++                    continue;
++                }
++            }
+             actions.extend(self.gestures.feed(ev, now));
+         }
+         actions.extend(self.gestures.tick(now));
+@@ -250,6 +291,17 @@ impl Session {
          if trace() {
              eprintln!("slot: {action:?} in {:?}", self.app.phase());
          }
@@ -39863,7 +39964,7 @@ index 03e192f..77f545d 100644
          let menu_open = self.app.in_game_menu().is_some();
          match action {
              Action::RewindStart if !menu_open => self.rewinding = true,
-@@ -328,6 +371,7 @@ impl Session {
+@@ -328,6 +380,7 @@ impl Session {
                  self.app.peer_lost();
              }
          }
@@ -39871,7 +39972,7 @@ index 03e192f..77f545d 100644
          if let Some(sfx) = self.app.take_sfx() {
              self.play_sfx(sfx);
          }
-@@ -352,6 +396,30 @@ impl Session {
+@@ -352,6 +405,30 @@ impl Session {
          self.prefetch.browse(self.app.browsed_rom(), now);
      }
  
@@ -39902,7 +40003,7 @@ index 03e192f..77f545d 100644
      fn sync_rumble(&mut self) {
          let asked = match &self.emu {
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
-@@ -434,6 +502,10 @@ impl Session {
+@@ -434,6 +511,10 @@ impl Session {
              || self.app.shutting_down()
      }
  
@@ -39992,10 +40093,10 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..c0c9536
+index 0000000..d68a008
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,1204 @@
+@@ -0,0 +1,1234 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -40160,6 +40261,13 @@ index 0000000..c0c9536
 +        self.keys.0.push_back(vec![RawEvent::Down(b)]);
 +        self.keys.0.push_back(vec![RawEvent::Up(b)]);
 +        self.run(3.0 * DT);
++    }
++
++    fn with_select(&mut self, b: Btn) {
++        self.keys.0.push_back(vec![RawEvent::Down(Btn::Select)]);
++        self.press(b);
++        self.keys.0.push_back(vec![RawEvent::Up(Btn::Select)]);
++        self.run(6.0 * DT);
 +    }
 +
 +    fn hold(&mut self, b: Btn, secs: f32) {
@@ -40941,7 +41049,10 @@ index 0000000..c0c9536
 +    r.deck(Btn::Up);
 +    r.settle();
 +    assert_eq!(r.carousel(), Carousel::Playlists);
-+    assert_eq!(r.f.music().titles(), ["夜のドライブ", "By hand", "Lost", "Written on a PC"]);
++    assert_eq!(
++        r.f.music().titles(),
++        ["夜のドライブ", "By hand", "Lost", "Written on a PC"]
++    );
 +    r.shot("35 playlists");
 +    r.play("夜のドライブ");
 +    for (i, pitch) in [550.0, 330.0, 770.0].into_iter().enumerate() {
@@ -41090,6 +41201,12 @@ index 0000000..c0c9536
 +    r.deck(Btn::Up);
 +    assert_eq!(r.carousel(), Carousel::Audiobooks);
 +    r.settle();
++    // On the shelf they are still slot's own.
++    let blue = r.f.app().blue_light();
++    r.with_select(Btn::Right);
++    assert_eq!(r.f.app().blue_light(), blue + 1);
++    r.with_select(Btn::Left);
++    assert_eq!(r.f.app().blue_light(), blue);
 +    r.play("The Long Walk");
 +    r.shot("40 a book");
 +    assert!(near(r.pitch(0.4), 330.0), "{} Hz", r.pitch(0.4));
@@ -41111,7 +41228,7 @@ index 0000000..c0c9536
 +    r.press(Btn::R1);
 +
 +    for speed in [120, 150, 180, 200, 250, 300, 350] {
-+        r.press(Btn::Select);
++        r.with_select(Btn::Right);
 +        r.run(0.5);
 +        assert_eq!(r.speed(), speed);
 +        let from = r.ms();
@@ -41127,14 +41244,25 @@ index 0000000..c0c9536
 +            r.press(Btn::L1);
 +        }
 +    }
-+    r.press(Btn::Select);
-+    r.press(Btn::Select);
-+    r.press(Btn::Select);
-+    r.run(0.5);
-+    assert_eq!(r.speed(), 150, "round to the slowest and up");
-+
 +    r.press(Btn::A);
 +    r.run(0.3);
++    r.with_select(Btn::Right);
++    assert_eq!(r.speed(), 350, "nothing is faster");
++    r.press(Btn::Select);
++    assert_eq!(r.speed(), 350, "SELECT alone does nothing");
++    // Held for longer than slot's own shortcuts allow.
++    r.keys.0.push_back(vec![RawEvent::Down(Btn::Select)]);
++    r.run(0.9);
++    for speed in [300, 250, 200, 180, 150, 120, 100, 100] {
++        r.press(Btn::Left);
++        assert_eq!(r.speed(), speed);
++    }
++    r.keys.0.push_back(vec![RawEvent::Up(Btn::Select)]);
++    r.run(0.2);
++    r.with_select(Btn::Right);
++    r.with_select(Btn::Right);
++    assert_eq!(r.speed(), 150);
++    assert_eq!(r.f.app().blue_light(), blue, "the buttons were the book's");
 +    let (track, ms) = (r.track(), r.ms());
 +    assert_eq!(track, 1);
 +    r.again();
@@ -41198,7 +41326,10 @@ index 0000000..c0c9536
 +    assert_eq!(r.track(), track);
 +    assert!(r.ms() >= ms.saturating_sub(100), "{} after {ms}", r.ms());
 +    let now = at(&r);
-+    assert!((-0.5..2.0).contains(&(now - heard)), "left at {heard} s, back at {now}");
++    assert!(
++        (-0.5..2.0).contains(&(now - heard)),
++        "left at {heard} s, back at {now}"
++    );
 +}
 diff --git a/crates/slot/tests/quick_menu.rs b/crates/slot/tests/quick_menu.rs
 index af33030..58d9720 100644
