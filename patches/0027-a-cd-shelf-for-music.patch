@@ -354,7 +354,7 @@ index 2b2107e..8aa7eb7 100644
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
 diff --git a/crates/slot-power/src/device.rs b/crates/slot-power/src/device.rs
-index fb49006..ba1d859 100644
+index fb49006..b766319 100644
 --- a/crates/slot-power/src/device.rs
 +++ b/crates/slot-power/src/device.rs
 @@ -149,11 +149,54 @@ pub struct DevicePlatform {
@@ -518,11 +518,11 @@ index fb49006..ba1d859 100644
 +    #[test]
 +    fn the_slow_step_leaves_room_for_music() {
 +        let steps = "400000 600000 800000 1200000";
-+        assert_eq!(slow_khz(steps, "1200000"), Some(600_000));
-+        assert_eq!(slow_khz("1200000 1000000", "1200000"), Some(1_000_000));
-+        assert_eq!(slow_khz(steps, "600000"), None, "slow already");
-+        assert_eq!(slow_khz("", "1200000"), None);
-+        assert_eq!(slow_khz(steps, ""), None, "no such control");
++        assert_eq!(super::slow_khz(steps, "1200000"), Some(600_000));
++        assert_eq!(super::slow_khz("1200000 1000000", "1200000"), Some(1_000_000));
++        assert_eq!(super::slow_khz(steps, "600000"), None, "slow already");
++        assert_eq!(super::slow_khz("", "1200000"), None);
++        assert_eq!(super::slow_khz(steps, ""), None, "no such control");
 +    }
 +
      #[test]
@@ -35754,10 +35754,10 @@ index 0000000..1d38eac
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..97a059b
+index 0000000..16c8edb
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1440 @@
+@@ -0,0 +1,1443 @@
 +//! The music shelves beside the games, of CDs, of songs by artist and of
 +//! playlists, and the player that what is on them goes into. It gets its cases ready as soon as there is no game to be in the way
 +//! of, and gives everything back when one starts.
@@ -37062,7 +37062,10 @@ index 0000000..97a059b
 +        let mut q = locked(&self.queue.0);
 +        let busy = q.busy;
 +        q.looks = wanted.into_iter().filter(|i| Some(*i) != busy).collect();
-+        self.queue.1.notify_one();
++        // This is asked every frame, mostly with nothing left to want.
++        if !q.looks.is_empty() {
++            self.queue.1.notify_one();
++        }
 +    }
 +
 +    fn print(&self, i: Key, cover: Arc<Cover>) {
