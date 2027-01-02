@@ -40093,10 +40093,10 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..d68a008
+index 0000000..4294aa5
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,1234 @@
+@@ -0,0 +1,1252 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -40369,6 +40369,24 @@ index 0000000..d68a008
 +            .collect();
 +        let up = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
 +        up as f32 / secs
++    }
++
++    /// As `pitch`, but timing the whole waves there are instead of counting
++    /// them, which over a tenth of a second is only good to 10 Hz.
++    fn fine_pitch(&self, secs: f32) -> f32 {
++        let n = (secs * HZ as f32) as usize * 2;
++        let last = &self.heard[self.heard.len() - n..];
++        let left: Vec<f32> = last.iter().step_by(2).map(|s| f32::from(*s)).collect();
++        let ups: Vec<f32> = left
++            .windows(2)
++            .enumerate()
++            .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
++            .map(|(i, w)| i as f32 + w[0] / (w[0] - w[1]))
++            .collect();
++        let (Some(first), Some(end)) = (ups.first(), ups.last()) else {
++            return 0.0;
++        };
++        (ups.len() - 1) as f32 * HZ as f32 / (end - first).max(1.0)
 +    }
 +
 +    fn loudest(&self, secs: f32) -> u16 {
@@ -41299,7 +41317,7 @@ index 0000000..d68a008
 +    r.settle();
 +    // Each file is a tone that climbs, so its pitch says how far in it is.
 +    r.play("Climbing");
-+    let at = |r: &Rig| (r.pitch(0.1) - 300.0) / 10.0;
++    let at = |r: &Rig| (r.fine_pitch(0.1) - 300.0) / 10.0;
 +    for b in [Btn::R1, Btn::R1, Btn::L1] {
 +        r.press(b);
 +        r.run(0.6);
@@ -41327,7 +41345,7 @@ index 0000000..d68a008
 +    assert!(r.ms() >= ms.saturating_sub(100), "{} after {ms}", r.ms());
 +    let now = at(&r);
 +    assert!(
-+        (-0.5..2.0).contains(&(now - heard)),
++        (-0.3..1.5).contains(&(now - heard)),
 +        "left at {heard} s, back at {now}"
 +    );
 +}
