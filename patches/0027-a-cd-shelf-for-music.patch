@@ -1,10 +1,11 @@
-A second shelf, for music.
+More shelves, for music.
 
-A feature rather than a port fix, and it changes the UI: up or down on
-the game shelf slides to a shelf of CDs, one for each folder of FLAC or MP3 files
-under `Music`, and again slides back. Slot's own jump by letter gives up those
-buttons. A disc slides into the slot and plays over both shelves until
-it is ejected or a game starts.
+A feature rather than a port fix, and it changes the UI: up and down go from the
+game shelf to one of CDs, one for each folder of FLAC or MP3 files under `Music`,
+then to one of every song and each artist's, and one of the playlists in
+`Playlists`. Slot's own jump by letter gives up those buttons. A disc slides into
+the slot and plays over all the shelves until it is ejected or a game starts. A
+Carousels page turns any of them off, the games included.
 
 Everything lives in `crates/slot/src/music`. It draws over `Phase::Shelf`
 instead of adding a phase, so what upstream's phases mean is untouched, and it
@@ -13,7 +14,11 @@ core opens it drops its threads and every texture: a GBA game leaves about 2 MB
 free on this device. With no game in the slot it gets the cases ready before they
 are asked for, and keeps what it read in `System/Cache/Music`.
 
-Both shelves are heard to move, with a row on the General page to pick the sound
+With the screen off `rest` stops drawing, turns the Mini Plus's panel off and caps
+the CPU, and the player and the sink work in fewer, bigger pieces. Upstream goes on
+drawing black at 60 Hz behind a dark backlight.
+
+The shelves are heard to move, with a row on the General page to pick the sound
 or turn it off, and a heavier one for going between them. `tools/slide-sounds.py` makes the sounds.
 
 The Miyoo's clock starts at 2000 with every cold boot, so here slot no longer asks
@@ -349,10 +354,151 @@ index 2b2107e..8aa7eb7 100644
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
 diff --git a/crates/slot-power/src/device.rs b/crates/slot-power/src/device.rs
-index fb49006..0214162 100644
+index fb49006..ba1d859 100644
 --- a/crates/slot-power/src/device.rs
 +++ b/crates/slot-power/src/device.rs
-@@ -871,6 +871,12 @@ impl Platform for DevicePlatform {
+@@ -149,11 +149,54 @@ pub struct DevicePlatform {
+     rtc: Option<PathBuf>,
+     motor: Option<Motor>,
+     led: Option<Led>,
++    slowed: Option<Slowed>,
+ }
+ 
++/// Music was heard to need nothing like this much: it is a floor with room over
++/// it, not a limit that was looked for.
++const SLOW_KHZ: u32 = 600_000;
++
++/// What the CPU was set to before it was slowed. Kept in a file as well, which
++/// a power off clears, so a slot that died in the dark does not leave the next
++/// one slow.
++struct Slowed {
++    governor: String,
++    max: String,
++}
++
++const SLOWED: &str = "/tmp/slot-cpu";
++
+ impl DevicePlatform {
+     pub fn new(root: PathBuf) -> Self {
+-        DevicePlatform::probe(Path::new("/sys"), root)
++        let mut p = DevicePlatform::probe(Path::new("/sys"), root);
++        if let Ok(kept) = fs::read_to_string(SLOWED) {
++            if let Some((governor, max)) = kept.trim().split_once(' ') {
++                p.slowed = Some(Slowed {
++                    governor: governor.into(),
++                    max: max.into(),
++                });
++                p.set_slow(false);
++            }
++        }
++        let (governor, khz) = (p.cpu("scaling_governor"), p.cpu("scaling_available_frequencies"));
++        eprintln!("slot: cpu {governor:?}, steps {khz:?} kHz");
++        p
++    }
++
++    fn cpu_file(&self, name: &str) -> PathBuf {
++        self.sysfs.join("devices/system/cpu/cpu0/cpufreq").join(name)
++    }
++
++    fn cpu(&self, name: &str) -> String {
++        let text = fs::read_to_string(self.cpu_file(name)).unwrap_or_default();
++        text.trim().to_string()
++    }
++
++    fn set_cpu(&self, name: &str, value: &str) {
++        let file = self.cpu_file(name);
++        if let Err(e) = fs::write(&file, value) {
++            eprintln!("slot: {}: {e}", file.display());
++        }
+     }
+ 
+     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
+@@ -204,6 +247,7 @@ impl DevicePlatform {
+             rtc,
+             motor,
+             led,
++            slowed: None,
+         }
+     }
+ 
+@@ -668,6 +712,15 @@ fn headphones_in(gpio: &str) -> bool {
+         .is_some_and(|(_, state)| state.split_whitespace().nth(1) == Some("hi"))
+ }
+ 
++/// The slowest step that is not under `SLOW_KHZ`, if that is slower than now.
++fn slow_khz(steps: &str, now: &str) -> Option<u32> {
++    let now: u32 = now.parse().ok()?;
++    let steps = steps.split_whitespace().filter_map(|s| s.parse().ok());
++    steps
++        .filter(|khz| (SLOW_KHZ..now).contains(khz))
++        .min()
++}
++
+ fn backlight_value(step: u8, max: u32) -> u32 {
+     let step = u32::from(step).min(TOP_STEP);
+     if step == 0 {
+@@ -735,6 +788,60 @@ impl Platform for DevicePlatform {
+         }
+     }
+ 
++    /// The Mini Plus's panel is switched by GPIO 4, the way OnionUI does it.
++    /// What that line does on the other two has not been looked at, so there it
++    /// is left alone.
++    fn set_panel(&mut self, on: bool) {
++        let plus = Path::new(AXP_TOOL).exists() && !Path::new("/dev/input/event1").exists();
++        let Some(Backlight::Pwm(pwm)) = &self.backlight else {
++            return;
++        };
++        if !plus {
++            return;
++        }
++        let gpio = Path::new("/sys/devices/gpiochip0/gpio/gpio4");
++        let _ = fs::write("/sys/class/gpio/export", "4");
++        let switched = fs::write(gpio.join("direction"), "out")
++            .and_then(|()| fs::write(gpio.join("value"), if on { "1" } else { "0" }));
++        if let Err(e) = switched {
++            eprintln!("slot: panel: {e}");
++        }
++        let _ = fs::write("/sys/class/gpio/unexport", "4");
++        if on {
++            // `set_backlight`, which comes next, enables it again. Without the
++            // off and on between, the light does not come back.
++            let _ = fs::write(pwm.join("enable"), "0");
++        }
++    }
++
++    fn set_slow(&mut self, slow: bool) {
++        if !slow {
++            if let Some(was) = self.slowed.take() {
++                self.set_cpu("scaling_max_freq", &was.max);
++                self.set_cpu("scaling_governor", &was.governor);
++                let _ = fs::remove_file(SLOWED);
++            }
++            return;
++        }
++        let was = Slowed {
++            governor: self.cpu("scaling_governor"),
++            max: self.cpu("scaling_max_freq"),
++        };
++        let Some(to) = slow_khz(&self.cpu("scaling_available_frequencies"), &was.max) else {
++            return;
++        };
++        if self.slowed.is_some() || was.governor.is_empty() {
++            return;
++        }
++        let _ = fs::write(SLOWED, format!("{} {}", was.governor, was.max));
++        let choices = self.cpu("scaling_available_governors");
++        if was.governor == "performance" && choices.split_whitespace().any(|g| g == "ondemand") {
++            self.set_cpu("scaling_governor", "ondemand");
++        }
++        self.set_cpu("scaling_max_freq", &to.to_string());
++        self.slowed = Some(was);
++    }
++
+     /// Which Miyoo this is, told apart by what the hardware has rather than
+     /// by a model string none of them carries.
+     ///
+@@ -871,6 +978,12 @@ impl Platform for DevicePlatform {
              .unwrap_or(0)
      }
  
@@ -365,11 +511,28 @@ index fb49006..0214162 100644
      fn set_clock(&mut self, secs: i64) {
          ran(
              "date",
+@@ -1044,6 +1157,16 @@ mod miyoo_bitmap_tests {
+         }
+     }
+ 
++    #[test]
++    fn the_slow_step_leaves_room_for_music() {
++        let steps = "400000 600000 800000 1200000";
++        assert_eq!(slow_khz(steps, "1200000"), Some(600_000));
++        assert_eq!(slow_khz("1200000 1000000", "1200000"), Some(1_000_000));
++        assert_eq!(slow_khz(steps, "600000"), None, "slow already");
++        assert_eq!(slow_khz("", "1200000"), None);
++        assert_eq!(slow_khz(steps, ""), None, "no such control");
++    }
++
+     #[test]
+     fn finds_every_button_the_device_advertises() {
+         // The 18 keys the probe decoded, cross-checked against Allium's map.
 diff --git a/crates/slot-power/src/lib.rs b/crates/slot-power/src/lib.rs
-index 68ccf4d..e282266 100644
+index 68ccf4d..1f7c1e0 100644
 --- a/crates/slot-power/src/lib.rs
 +++ b/crates/slot-power/src/lib.rs
-@@ -62,6 +62,13 @@ pub trait Platform: Send {
+@@ -62,8 +62,21 @@ pub trait Platform: Send {
      fn root(&self) -> &Path;
      fn now(&self) -> i64;
      fn set_clock(&mut self, secs: i64);
@@ -382,12 +545,71 @@ index 68ccf4d..e282266 100644
 +
      fn set_rumble(&mut self, strength: u16);
  
++    /// The panel itself, which goes on being driven behind a dark backlight.
++    fn set_panel(&mut self, _on: bool) {}
++
++    /// Nothing is being drawn or played but music, so the CPU may run slower.
++    fn set_slow(&mut self, _slow: bool) {}
++
      /// What to call this handheld on the About sticker. Upstream builds for
+     /// one machine and names it there; this port runs on three, so the device
+     /// layer answers it.
 diff --git a/crates/slot-power/src/power.rs b/crates/slot-power/src/power.rs
-index 13b61c0..9df4936 100644
+index 13b61c0..54e6be3 100644
 --- a/crates/slot-power/src/power.rs
 +++ b/crates/slot-power/src/power.rs
-@@ -87,6 +87,10 @@ impl Power {
+@@ -8,6 +8,7 @@ pub struct Power {
+     level: u8,
+     closed: bool,
+     timeout: Duration,
++    resting: bool,
+ }
+ 
+ impl Power {
+@@ -17,6 +18,7 @@ impl Power {
+             level: 0,
+             closed: false,
+             timeout,
++            resting: false,
+         }
+     }
+ 
+@@ -67,11 +69,34 @@ impl Power {
+         self.platform.relink_adb()
+     }
+ 
++    /// The screen is off and has nothing to show until `on_open`.
++    pub fn rest(&mut self) {
++        if self.closed && !self.resting {
++            self.resting = true;
++            self.platform.set_panel(false);
++            self.platform.set_slow(true);
++        }
++    }
++
++    /// Full speed again, with the screen still off.
++    pub fn quicken(&mut self) {
++        self.platform.set_slow(false);
++    }
++
++    fn unrest(&mut self) {
++        if std::mem::take(&mut self.resting) {
++            self.platform.set_slow(false);
++            self.platform.set_panel(true);
++        }
++    }
++
+     pub fn poweroff(&mut self) -> ! {
++        self.unrest();
+         self.platform.poweroff()
+     }
+ 
+     pub fn restart(&mut self) -> ! {
++        self.unrest();
+         self.platform.restart()
+     }
+ 
+@@ -87,6 +112,10 @@ impl Power {
          self.platform.now()
      }
  
@@ -398,6 +620,86 @@ index 13b61c0..9df4936 100644
      pub fn set_clock(&mut self, secs: i64) {
          self.platform.set_clock(secs);
      }
+@@ -103,6 +132,8 @@ impl LidPolicy for Power {
+ 
+     fn on_open(&mut self) {
+         self.closed = false;
++        // Before the light, which would show the panel coming up.
++        self.unrest();
+         self.platform.set_backlight(self.level);
+     }
+ 
+@@ -110,3 +141,70 @@ impl LidPolicy for Power {
+         self.timeout
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::Path;
++    use std::sync::{Arc, Mutex};
++
++    struct Fake(Arc<Mutex<Vec<String>>>);
++
++    impl Fake {
++        fn say(&self, what: String) {
++            self.0.lock().expect("lock").push(what);
++        }
++    }
++
++    impl Platform for Fake {
++        fn set_backlight(&mut self, step: u8) {
++            self.say(format!("light {step}"));
++        }
++        fn set_panel(&mut self, on: bool) {
++            self.say(format!("panel {on}"));
++        }
++        fn set_slow(&mut self, slow: bool) {
++            self.say(format!("slow {slow}"));
++        }
++        fn battery(&self) -> Option<Battery> {
++            None
++        }
++        fn charge(&self) -> Charge {
++            Charge::Unknown
++        }
++        fn set_led(&mut self, _state: LedState) {}
++        fn poweroff(&mut self) -> ! {
++            unreachable!()
++        }
++        fn restart(&mut self) -> ! {
++            unreachable!()
++        }
++        fn root(&self) -> &Path {
++            Path::new("/")
++        }
++        fn now(&self) -> i64 {
++            0
++        }
++        fn set_clock(&mut self, _secs: i64) {}
++        fn set_rumble(&mut self, _strength: u16) {}
++    }
++
++    #[test]
++    fn the_panel_is_back_before_the_light_is() {
++        let said = Arc::new(Mutex::new(Vec::new()));
++        let mut power = Power::new(Box::new(Fake(said.clone())), Duration::ZERO);
++        let take = || std::mem::take(&mut *said.lock().expect("lock"));
++        power.set_backlight(7);
++        power.rest();
++        assert_eq!(take(), ["light 7"], "not while the screen is on");
++        power.on_close();
++        power.rest();
++        power.rest();
++        assert_eq!(take(), ["light 0", "panel false", "slow true"]);
++        power.on_open();
++        assert_eq!(take(), ["slow false", "panel true", "light 7"]);
++        power.on_close();
++        power.on_open();
++        assert_eq!(take(), ["light 0", "light 7"], "a glance never rested");
++    }
++}
 diff --git a/crates/slot-power/src/sim.rs b/crates/slot-power/src/sim.rs
 index bf77915..da7837e 100644
 --- a/crates/slot-power/src/sim.rs
@@ -443,7 +745,7 @@ index bf77915..da7837e 100644
          match &mut self.stopped {
              Some(stopped) => *stopped = secs,
 diff --git a/crates/slot-store/src/lib.rs b/crates/slot-store/src/lib.rs
-index 79f85e8..ea4becc 100644
+index 79f85e8..56e25e4 100644
 --- a/crates/slot-store/src/lib.rs
 +++ b/crates/slot-store/src/lib.rs
 @@ -37,9 +37,9 @@ pub use platform::Platform;
@@ -453,20 +755,48 @@ index 79f85e8..ea4becc 100644
 -    read_slot_state, write_slot_state, Appearance, BezelPick, Recent, Shader, SlotState,
 -    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT,
 -    LID_OFF_MIN, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
-+    read_slot_state, write_slot_state, Appearance, BezelPick, Recent, ScrollSound, Shader,
-+    SlotState, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS,
++    read_slot_state, write_slot_state, Appearance, BezelPick, Carousel, Recent, ScrollSound,
++    Shader, SlotState, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS,
 +    FF_SPEED_DEFAULT, LID_OFF_MIN, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
  };
  pub use stamp::{
      civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 diff --git a/crates/slot-store/src/slot_state.rs b/crates/slot-store/src/slot_state.rs
-index 30ce1d2..ecdc009 100644
+index 30ce1d2..6d11d5a 100644
 --- a/crates/slot-store/src/slot_state.rs
 +++ b/crates/slot-store/src/slot_state.rs
-@@ -60,6 +60,44 @@ impl Appearance {
+@@ -60,6 +60,72 @@ impl Appearance {
      }
  }
  
++/// The shelves up and down go between, in their order.
++#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
++pub enum Carousel {
++    #[default]
++    Games,
++    Cds,
++    Songs,
++    Playlists,
++}
++
++impl Carousel {
++    pub const ALL: [Carousel; 4] = [
++        Carousel::Games,
++        Carousel::Cds,
++        Carousel::Songs,
++        Carousel::Playlists,
++    ];
++
++    pub fn key(self) -> &'static str {
++        match self {
++            Carousel::Games => "games",
++            Carousel::Cds => "cds",
++            Carousel::Songs => "songs",
++            Carousel::Playlists => "playlists",
++        }
++    }
++}
++
 +/// What a shelf sounds like as it moves on by one.
 +#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 +pub enum ScrollSound {
@@ -508,93 +838,152 @@ index 30ce1d2..ecdc009 100644
  #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
  pub enum WallpaperTint {
      #[default]
-@@ -224,6 +262,8 @@ pub struct SlotState {
+@@ -224,6 +290,9 @@ pub struct SlotState {
      pub wallpaper_tint: WallpaperTint,
      pub show_recents: bool,
      pub show_titles: bool,
 +    pub show_music_title: bool,
 +    pub scroll_sound: ScrollSound,
++    pub hidden_carousels: Vec<Carousel>,
      pub left_stick_dpad: bool,
      pub lid_off_min: Option<u8>,
      pub bezel_gba: BezelPick,
-@@ -365,6 +405,8 @@ impl Default for SlotState {
+@@ -236,6 +305,25 @@ pub struct SlotState {
+ }
+ 
+ impl SlotState {
++    /// Never none: with all of them hidden there would be nothing to look at.
++    pub fn carousels(&self) -> Vec<Carousel> {
++        let mut shown = Carousel::ALL.to_vec();
++        shown.retain(|c| !self.hidden_carousels.contains(c));
++        match shown.is_empty() {
++            true => vec![Carousel::Games],
++            false => shown,
++        }
++    }
++
++    /// Hides or shows one. The last one left stays.
++    pub fn toggle_carousel(&mut self, which: Carousel) {
++        let mut hidden = Carousel::ALL.to_vec();
++        hidden.retain(|c| self.hidden_carousels.contains(c) != (*c == which));
++        if hidden.len() < Carousel::ALL.len() {
++            self.hidden_carousels = hidden;
++        }
++    }
++
+     pub fn gb_colors(&self) -> GbColors {
+         match self.gb_palettes {
+             true => GbColors::Palette(self.gb_palette),
+@@ -365,6 +453,9 @@ impl Default for SlotState {
              wallpaper_tint: WallpaperTint::Off,
              show_recents: false,
              show_titles: false,
 +            show_music_title: false,
 +            scroll_sound: ScrollSound::Clack,
++            hidden_carousels: Vec::new(),
              left_stick_dpad: true,
              lid_off_min: None,
              bezel_gba: BezelPick::Ags102,
-@@ -460,6 +502,8 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
+@@ -460,6 +551,10 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
      text.push_str(&format!("wallpaper_tint={}\n", s.wallpaper_tint.key()));
      text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
      text.push_str(&format!("show_titles={}\n", s.show_titles as u8));
 +    text.push_str(&format!("show_music_title={}\n", s.show_music_title as u8));
 +    text.push_str(&format!("scroll_sound={}\n", s.scroll_sound.key()));
++    let hidden: Vec<&str> = s.hidden_carousels.iter().map(|c| c.key()).collect();
++    text.push_str(&format!("hidden_carousels={}\n", hidden.join(",")));
      text.push_str(&format!("left_stick_dpad={}\n", s.left_stick_dpad as u8));
      text.push_str(&format!("auto_load={}\n", s.auto_load as u8));
      if let Some(min) = s.lid_off_min {
-@@ -514,6 +558,8 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -514,6 +609,9 @@ fn parse(text: &str) -> Option<SlotState> {
      let mut wallpaper_tint = None;
      let mut show_recents = None;
      let mut show_titles = None;
 +    let mut show_music_title = None;
 +    let mut scroll_sound = None;
++    let mut hidden_carousels = Vec::new();
      let mut left_stick_dpad = None;
      let mut lid_off_min = None;
      let mut bezel_gba = None;
-@@ -555,6 +601,8 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -555,6 +653,12 @@ fn parse(text: &str) -> Option<SlotState> {
              "wallpaper_tint" => wallpaper_tint = WallpaperTint::parse(value),
              "show_recents" => show_recents = flag(value),
              "show_titles" => show_titles = flag(value),
 +            "show_music_title" => show_music_title = flag(value),
 +            "scroll_sound" => scroll_sound = ScrollSound::parse(value),
++            "hidden_carousels" => {
++                hidden_carousels = Carousel::ALL.to_vec();
++                hidden_carousels.retain(|c| value.split(',').any(|v| v.trim() == c.key()));
++            }
              "left_stick_dpad" => left_stick_dpad = flag(value),
              "lid_off_min" => lid_off_min = value.parse().ok().filter(|m| LID_OFF_MIN.contains(m)),
              "bezel_gba" => bezel_gba = Some(BezelPick::parse(value)),
-@@ -607,6 +655,8 @@ fn parse(text: &str) -> Option<SlotState> {
+@@ -607,6 +711,9 @@ fn parse(text: &str) -> Option<SlotState> {
          wallpaper_tint: wallpaper_tint.unwrap_or(fallback.wallpaper_tint),
          show_recents: show_recents.unwrap_or(fallback.show_recents),
          show_titles: show_titles.unwrap_or(fallback.show_titles),
 +        show_music_title: show_music_title.unwrap_or(fallback.show_music_title),
 +        scroll_sound: scroll_sound.unwrap_or(fallback.scroll_sound),
++        hidden_carousels,
          left_stick_dpad: left_stick_dpad.unwrap_or(fallback.left_stick_dpad),
          lid_off_min,
          bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
 diff --git a/crates/slot-store/tests/durability.rs b/crates/slot-store/tests/durability.rs
-index adf112b..9392d87 100644
+index adf112b..448cbd9 100644
 --- a/crates/slot-store/tests/durability.rs
 +++ b/crates/slot-store/tests/durability.rs
-@@ -3,7 +3,8 @@ mod common;
+@@ -2,8 +2,9 @@ mod common;
+ 
  use common::tmp_root;
  use slot_store::{
-     atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, GbPalette,
+-    atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, GbPalette,
 -    Platform, Recent, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS, FF_SPEED_DEFAULT,
++    atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, Carousel, GbPalette,
 +    Platform, Recent, ScrollSound, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS,
 +    FF_SPEED_DEFAULT,
  };
  use tempfile::tempdir;
  
-@@ -244,6 +245,8 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
+@@ -244,6 +245,9 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
              wallpaper_tint: WallpaperTint::Off,
              show_recents: false,
              show_titles: false,
 +            show_music_title: false,
 +            scroll_sound: ScrollSound::Clack,
++            hidden_carousels: Vec::new(),
              left_stick_dpad: true,
              lid_off_min: None,
              bezel_gba: BezelPick::Ags102,
-@@ -276,6 +279,8 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+@@ -257,6 +261,18 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
+     );
+ }
+ 
++#[test]
++fn the_last_carousel_cannot_be_hidden() {
++    let mut s = SlotState::default();
++    assert_eq!(s.carousels(), Carousel::ALL);
++    for c in Carousel::ALL {
++        s.toggle_carousel(c);
++    }
++    assert_eq!(s.carousels(), [Carousel::Playlists]);
++    s.toggle_carousel(Carousel::Songs);
++    assert_eq!(s.carousels(), [Carousel::Songs, Carousel::Playlists]);
++}
++
+ #[test]
+ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+     let d = tmp_root();
+@@ -276,6 +292,9 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
          gb_palettes: true,
          gb_palette: GbPalette::parse("GBC Dark Green →A").unwrap(),
          wallpaper_tint: WallpaperTint::Medium,
 +        show_music_title: true,
 +        scroll_sound: ScrollSound::Swoop,
++        hidden_carousels: vec![Carousel::Cds, Carousel::Playlists],
          colour_correction_gbc: true,
          shader_gbc: Shader::Grid,
          bezel_gba: BezelPick::None,
-@@ -307,6 +312,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
+@@ -307,6 +326,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
          "gb_palette=GBC Dark Green →A",
          "appearance=dark",
          "wallpaper_tint=medium",
@@ -31269,33 +31658,57 @@ index 768e67a..014bb41 100644
  pub use sticker::{
      draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
 diff --git a/crates/slot-ui/src/quick_menu.rs b/crates/slot-ui/src/quick_menu.rs
-index c5e910f..8d6e2ea 100644
+index c5e910f..915ba1b 100644
 --- a/crates/slot-ui/src/quick_menu.rs
 +++ b/crates/slot-ui/src/quick_menu.rs
-@@ -91,10 +91,12 @@ pub enum QuickRow {
+@@ -7,7 +7,7 @@ use crate::plate::{
+ use crate::power_menu::{MENU_H, MENU_INK, MENU_PAD, MENU_PX};
+ use crate::slot_chrome::{opening, MOUTH_H};
+ use crate::text;
+-use slot_store::{CarouselAction, GameButton, Shortcut};
++use slot_store::{Carousel, CarouselAction, GameButton, Shortcut};
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+ pub enum QuickRow {
+@@ -91,10 +91,17 @@ pub enum QuickRow {
      PlayBrightness,
      PlayBlueLight,
      AutoLoad,
 +    ScrollSound,
 +    MusicTitle,
++    Carousels,
++    CarouselGames,
++    CarouselCds,
++    CarouselSongs,
++    CarouselPlaylists,
  }
  
  impl QuickRow {
 -    pub const ALL: [QuickRow; 80] = [
-+    pub const ALL: [QuickRow; 82] = [
++    pub const ALL: [QuickRow; 87] = [
          QuickRow::FastForward,
          QuickRow::FastForwardSound,
          QuickRow::Screen,
-@@ -175,6 +177,8 @@ impl QuickRow {
+@@ -175,26 +182,43 @@ impl QuickRow {
          QuickRow::PlayBrightness,
          QuickRow::PlayBlueLight,
          QuickRow::AutoLoad,
 +        QuickRow::ScrollSound,
 +        QuickRow::MusicTitle,
++        QuickRow::Carousels,
++        QuickRow::CarouselGames,
++        QuickRow::CarouselCds,
++        QuickRow::CarouselSongs,
++        QuickRow::CarouselPlaylists,
      ];
  
-     pub const MAIN: [QuickRow; 5] = [
-@@ -185,12 +189,14 @@ impl QuickRow {
+-    pub const MAIN: [QuickRow; 5] = [
++    pub const MAIN: [QuickRow; 6] = [
+         QuickRow::General,
++        QuickRow::Carousels,
+         QuickRow::Screen,
+         QuickRow::Game,
+         QuickRow::Controls,
          QuickRow::About,
      ];
  
@@ -31311,25 +31724,80 @@ index c5e910f..8d6e2ea 100644
          QuickRow::LidOff,
          QuickRow::DateTime,
      ];
-@@ -335,6 +341,8 @@ impl QuickRow {
+ 
++    pub const CAROUSELS: [QuickRow; 4] = [
++        QuickRow::CarouselGames,
++        QuickRow::CarouselCds,
++        QuickRow::CarouselSongs,
++        QuickRow::CarouselPlaylists,
++    ];
++
+     pub const CONTROL_PAGES: [QuickRow; 3] = [
+         QuickRow::ControlsShelf,
+         QuickRow::Shortcuts,
+@@ -335,7 +359,10 @@ impl QuickRow {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
 +            | QuickRow::MusicTitle
 +            | QuickRow::ScrollSound
              | QuickRow::LidOff => &QuickRow::GENERAL,
++            r if r.carousel().is_some() => &QuickRow::CAROUSELS,
              QuickRow::ControlsShelf | QuickRow::Shortcuts | QuickRow::ControlsInGame => {
                  &QuickRow::CONTROL_PAGES
-@@ -457,6 +465,8 @@ impl QuickRow {
+             }
+@@ -368,6 +395,7 @@ impl QuickRow {
+             QuickRow::GameUp => Some(QuickRow::ControlsInGame),
+             QuickRow::ScSave => Some(QuickRow::Shortcuts),
+             QuickRow::Theme => Some(QuickRow::General),
++            QuickRow::CarouselGames => Some(QuickRow::Carousels),
+             QuickRow::ControlsShelf => Some(QuickRow::Controls),
+             QuickRow::ShelfPrev => Some(QuickRow::ControlsShelf),
+             _ => None,
+@@ -403,6 +431,7 @@ impl QuickRow {
+             QuickRow::PlayControls => Some(QuickRow::CONTROLS[0]),
+             QuickRow::Shortcuts => Some(QuickRow::SHORTCUTS[0]),
+             QuickRow::General => Some(QuickRow::GENERAL[0]),
++            QuickRow::Carousels => Some(QuickRow::CAROUSELS[0]),
+             QuickRow::Controls => Some(QuickRow::CONTROL_PAGES[0]),
+             QuickRow::ControlsShelf => Some(QuickRow::SHELF_KEYS[0]),
+             QuickRow::ControlsInGame => Some(QuickRow::CONTROLS[0]),
+@@ -457,6 +486,13 @@ impl QuickRow {
              QuickRow::Wallpaper => "Wallpaper",
              QuickRow::Recents => "Recents",
              QuickRow::ShowTitles => "Game Titles",
 +            QuickRow::MusicTitle => "Music Title",
 +            QuickRow::ScrollSound => "Scroll Sound",
++            QuickRow::Carousels => "Carousels",
++            QuickRow::CarouselGames => "Games",
++            QuickRow::CarouselCds => "CDs",
++            QuickRow::CarouselSongs => "Songs",
++            QuickRow::CarouselPlaylists => "Playlists",
              QuickRow::WallpaperTint => "Wallpaper Tint",
              QuickRow::Resume => "Resume",
              QuickRow::States => "States",
-@@ -636,10 +646,13 @@ pub enum QuickValue {
+@@ -535,9 +571,20 @@ impl QuickRow {
+                 | QuickRow::ScreenGbc
+                 | QuickRow::ScreenGb
+                 | QuickRow::ScreenGeneral
++                | QuickRow::Carousels
+         )
+     }
+ 
++    pub fn carousel(self) -> Option<Carousel> {
++        Some(match self {
++            QuickRow::CarouselGames => Carousel::Games,
++            QuickRow::CarouselCds => Carousel::Cds,
++            QuickRow::CarouselSongs => Carousel::Songs,
++            QuickRow::CarouselPlaylists => Carousel::Playlists,
++            _ => return None,
++        })
++    }
++
+     pub fn game_button(self) -> Option<GameButton> {
+         Some(match self {
+             QuickRow::GameUp => GameButton::Up,
+@@ -636,10 +683,13 @@ pub enum QuickValue {
      Level7,
      Level8,
      Level9,
@@ -31344,7 +31812,7 @@ index c5e910f..8d6e2ea 100644
          QuickValue::Speed2,
          QuickValue::Speed3,
          QuickValue::Speed4,
-@@ -673,6 +686,9 @@ impl QuickValue {
+@@ -673,6 +723,9 @@ impl QuickValue {
          QuickValue::Level7,
          QuickValue::Level8,
          QuickValue::Level9,
@@ -31354,7 +31822,7 @@ index c5e910f..8d6e2ea 100644
      ];
  
      pub const LEVELS: [QuickValue; 10] = [
-@@ -736,6 +752,9 @@ impl QuickValue {
+@@ -736,6 +789,9 @@ impl QuickValue {
              QuickValue::Level7 => "7",
              QuickValue::Level8 => "8",
              QuickValue::Level9 => "9",
@@ -31614,10 +32082,19 @@ index 0000000..4c7f843
 +    assert_eq!(l.lines, ["RAIN 雨の歌 AGAIN"]);
 +}
 diff --git a/crates/slot-ui/tests/quick_menu.rs b/crates/slot-ui/tests/quick_menu.rs
-index 426d905..bee87c2 100644
+index 426d905..8f6c9f7 100644
 --- a/crates/slot-ui/tests/quick_menu.rs
 +++ b/crates/slot-ui/tests/quick_menu.rs
-@@ -90,6 +90,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
+@@ -80,7 +80,7 @@ fn the_fast_forward_row_offers_off_and_the_four_ceilings_the_card_can_hold() {
+ fn the_rows_run_in_the_order_the_user_chose() {
+     assert_eq!(
+         QuickRow::MAIN.map(QuickRow::label),
+-        ["General", "Screen", "Gameplay", "Controls", "About"]
++        ["General", "Carousels", "Screen", "Gameplay", "Controls", "About"]
+     );
+     assert_eq!(
+         QuickRow::GENERAL.map(QuickRow::label),
+@@ -90,10 +90,16 @@ fn the_rows_run_in_the_order_the_user_chose() {
              "Wallpaper Tint",
              "Recents",
              "Game Titles",
@@ -31626,7 +32103,29 @@ index 426d905..bee87c2 100644
              "Lid Power Off",
              "Date & Time"
          ]
-@@ -234,6 +236,9 @@ fn the_values_read_as_the_menu_prints_them() {
+     );
++    assert_eq!(
++        QuickRow::CAROUSELS.map(QuickRow::label),
++        ["Games", "CDs", "Songs", "Playlists"]
++    );
+     assert_eq!(
+         QuickRow::CONTROL_PAGES.map(QuickRow::label),
+         ["Shelf", "Shortcuts", "In-Game"]
+@@ -158,10 +164,12 @@ fn the_rows_run_in_the_order_the_user_chose() {
+             QuickRow::Controls,
+             QuickRow::ControlsShelf,
+             QuickRow::ControlsInGame,
+-            QuickRow::ScreenGeneral
++            QuickRow::ScreenGeneral,
++            QuickRow::Carousels
+         ]
+     );
+     for page in [
++        &QuickRow::CAROUSELS[..],
+         &QuickRow::MAIN[..],
+         &QuickRow::SCREEN[..],
+         &QuickRow::SCREEN_GENERAL[..],
+@@ -234,6 +242,9 @@ fn the_values_read_as_the_menu_prints_them() {
              "7",
              "8",
              "9",
@@ -32886,7 +33385,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..fff0e8d 100644
+index 1514809..26b2885 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
 @@ -8,8 +8,8 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
@@ -32895,7 +33394,7 @@ index 1514809..fff0e8d 100644
      format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BezelPick, Cart, Core,
 -    GbColors, Platform, Recent, Shader, SlotState, StateEntry, StateRing, WallpaperPick,
 -    WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
-+    GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing,
++    Carousel, GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing,
 +    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
  };
  use slot_ui::{
@@ -32936,7 +33435,7 @@ index 1514809..fff0e8d 100644
      fn utc_secs(&self) -> i64 {
          self.power.as_ref().map_or_else(system_secs, |p| p.now())
      }
-@@ -989,6 +1011,17 @@ impl App {
+@@ -989,6 +1011,23 @@ impl App {
              } else {
                  QuickValue::Hide
              }),
@@ -32951,15 +33450,33 @@ index 1514809..fff0e8d 100644
 +                ScrollSound::Tick => QuickValue::Tick,
 +                ScrollSound::Off => QuickValue::Off,
 +            }),
++            QuickRow::CarouselGames
++            | QuickRow::CarouselCds
++            | QuickRow::CarouselSongs
++            | QuickRow::CarouselPlaylists => row
++                .carousel()
++                .map(|c| QuickValue::flag(self.state.carousels().contains(&c))),
              QuickRow::WallpaperTint => Some(match self.state.wallpaper_tint {
                  WallpaperTint::Off => QuickValue::Off,
                  WallpaperTint::Low => QuickValue::Low,
-@@ -1155,6 +1188,14 @@ impl App {
+@@ -1005,6 +1044,7 @@ impl App {
+             }),
+             QuickRow::DateTime
+             | QuickRow::About
++            | QuickRow::Carousels
+             | QuickRow::Screen
+             | QuickRow::Game
+             | QuickRow::Wallpaper
+@@ -1155,6 +1195,18 @@ impl App {
          self.root().map(crate::wallpaper::list).unwrap_or_default()
      }
  
 +    pub fn shows_music_title(&self) -> bool {
 +        self.state.show_music_title
++    }
++
++    pub fn carousels(&self) -> Vec<Carousel> {
++        self.state.carousels()
 +    }
 +
 +    pub fn scroll_sound(&self) -> ScrollSound {
@@ -32969,7 +33486,7 @@ index 1514809..fff0e8d 100644
      pub fn wallpaper(&self) -> WallpaperPick {
          self.state.wallpaper.clone()
      }
-@@ -1269,6 +1310,9 @@ impl App {
+@@ -1269,6 +1321,9 @@ impl App {
          if !self.framed_panel() {
              hidden.push(QuickRow::GbaBezel);
          }
@@ -32979,7 +33496,7 @@ index 1514809..fff0e8d 100644
          if !self.left_stick {
              hidden.push(QuickRow::LeftStick);
          }
-@@ -1720,6 +1764,80 @@ impl App {
+@@ -1720,6 +1775,96 @@ impl App {
          )
      }
  
@@ -33011,6 +33528,22 @@ index 1514809..fff0e8d 100644
 +        if matches!(self.phase, Phase::Doze { .. }) {
 +            self.dozed_at = self.now();
 +        }
++    }
++
++    pub fn rest(&mut self) {
++        if let Some(power) = &mut self.power {
++            power.rest();
++        }
++    }
++
++    pub fn quicken(&mut self) {
++        if let Some(power) = &mut self.power {
++            power.quicken();
++        }
++    }
++
++    pub fn battery_left(&self) -> Option<u8> {
++        self.battery.map(|b| b.percent)
 +    }
 +
 +    pub fn slot_faces(&self) -> Option<(TexId, TexId)> {
@@ -33060,7 +33593,7 @@ index 1514809..fff0e8d 100644
      pub fn input_context(&self) -> slot_input::Context {
          let overlaid = self.game_menu_open()
              || self.in_game_menu().is_some()
-@@ -2048,7 +2166,12 @@ impl App {
+@@ -2048,7 +2193,12 @@ impl App {
          self.headphones = power.headphones();
          self.hud.set_headphones(self.headphones);
          let secs = power.now();
@@ -33074,7 +33607,7 @@ index 1514809..fff0e8d 100644
              self.phase = clock_screen(secs, 0, false);
          }
          self.copy_card_log(&power);
-@@ -2461,14 +2584,16 @@ impl App {
+@@ -2461,14 +2611,16 @@ impl App {
                      self.open_core_picker()
                  }
                  _ if self.core_picker.is_some() => self.core_picker_input(action),
@@ -33097,16 +33630,28 @@ index 1514809..fff0e8d 100644
                  }
                  Action::QuickMenu => self.open_quick_menu(),
                  Action::GbaDown(Btn::A) => self.play_held = Some(now),
-@@ -2680,6 +2805,8 @@ impl App {
+@@ -2650,6 +2802,7 @@ impl App {
+             | QuickRow::ScreenGb
+             | QuickRow::Shortcuts
+             | QuickRow::General
++            | QuickRow::Carousels
+             | QuickRow::Controls
+             | QuickRow::ControlsShelf
+             | QuickRow::ControlsInGame => {
+@@ -2680,6 +2833,12 @@ impl App {
              | QuickRow::Theme
              | QuickRow::Recents
              | QuickRow::ShowTitles
 +            | QuickRow::MusicTitle
 +            | QuickRow::ScrollSound
++            | QuickRow::CarouselGames
++            | QuickRow::CarouselCds
++            | QuickRow::CarouselSongs
++            | QuickRow::CarouselPlaylists
              | QuickRow::Wallpaper
              | QuickRow::WallpaperTint
              | QuickRow::Resume
-@@ -2851,6 +2978,12 @@ impl App {
+@@ -2851,7 +3010,22 @@ impl App {
              QuickRow::Rewind => s.rewind = !s.rewind,
              QuickRow::Theme => s.appearance = s.appearance.toggle(),
              QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
@@ -33116,10 +33661,20 @@ index 1514809..fff0e8d 100644
 +                // Heard as it is picked.
 +                self.sfx = Some(Sfx::Cart(s.scroll_sound));
 +            }
++            QuickRow::CarouselGames
++            | QuickRow::CarouselCds
++            | QuickRow::CarouselSongs
++            | QuickRow::CarouselPlaylists => {
++                if let Some(c) = row.carousel() {
++                    s.toggle_carousel(c);
++                }
++            }
              QuickRow::ScreenGeneral
++            | QuickRow::Carousels
              | QuickRow::Brightness
              | QuickRow::BlueLight
-@@ -3188,7 +3321,11 @@ impl App {
+             | QuickRow::PlayBrightness
+@@ -3188,7 +3362,11 @@ impl App {
          let next = match &mut self.phase {
              Phase::Shelf => {
                  let shelf = &mut self.shelves[at].1;
@@ -33131,7 +33686,21 @@ index 1514809..fff0e8d 100644
                  shelf.update(dt);
                  None
              }
-@@ -5203,6 +5340,7 @@ impl App {
+@@ -3493,7 +3671,12 @@ impl App {
+                 (false, _) => Toast::CardUnwritable,
+             });
+         if self.now() >= self.battery_at {
+-            self.battery_at = self.now() + BATTERY_POLL_MS;
++            // Asking runs a program, and nobody is looking at the answer.
++            let every = match self.phase {
++                Phase::Doze { .. } => BATTERY_POLL_MS * 6,
++                _ => BATTERY_POLL_MS,
++            };
++            self.battery_at = self.now() + every;
+             self.battery = self.power.as_ref().and_then(|p| p.battery());
+             if let Some(b) = self.battery {
+                 self.on_battery(b);
+@@ -5203,6 +5386,7 @@ impl App {
  
      fn autosave(&mut self) {
          self.autosave_at = self.now() + AUTOSAVE_MS;
@@ -33139,7 +33708,7 @@ index 1514809..fff0e8d 100644
          self.settle_saves();
          let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
          else {
-@@ -5240,6 +5378,7 @@ impl App {
+@@ -5240,6 +5424,7 @@ impl App {
      }
  
      pub fn flush_resume(&mut self) {
@@ -33147,6 +33716,95 @@ index 1514809..fff0e8d 100644
          self.settle_saves();
          self.autosave_at = self.now() + AUTOSAVE_MS;
          let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
+diff --git a/crates/slot/src/audio/miao.rs b/crates/slot/src/audio/miao.rs
+index 390d0d0..75776f2 100644
+--- a/crates/slot/src/audio/miao.rs
++++ b/crates/slot/src/audio/miao.rs
+@@ -96,6 +96,11 @@ impl Shim {
+     }
+ }
+ 
++/// With the screen off: 213 ms in a codec that takes 352, looked at every 60 ms
++/// rather than every 10. The ring holds 133 ms, so neither runs dry between.
++const RELAXED_PERIODS: usize = 20;
++const RELAXED_NAP: std::time::Duration = std::time::Duration::from_millis(60);
++
+ pub struct MiAoSink {
+     ring: Arc<Ring>,
+     device: Option<Device>,
+@@ -334,11 +339,15 @@ impl AudioSink for MiAoSink {
+                     // stalls, because the sink was consuming a tenth slower
+                     // than the core produced.
+                     let q = if want > 0 { queued() } else { -1 };
++                    let (hold, nap) = match ring.relaxed() {
++                        true => (RELAXED_PERIODS * PERIOD_FRAMES, RELAXED_NAP),
++                        false => (want_frames, std::time::Duration::from_millis(2)),
++                    };
+                     if q >= 0 {
+                         let q = q as usize / BYTES_PER_FRAME;
+                         low = low.min(q);
+-                        if q >= want_frames {
+-                            std::thread::sleep(std::time::Duration::from_millis(2));
++                        if q >= hold {
++                            std::thread::sleep(nap);
+                             continue;
+                         }
+ 
+@@ -358,7 +367,7 @@ impl AudioSink for MiAoSink {
+                         // is still written: rounding down leaves the queue
+                         // permanently a fraction under target and hands the
+                         // drain back the hole this whole fix is about.
+-                        let budget = (want_frames - q).div_ceil(PERIOD_FRAMES);
++                        let budget = (hold - q).div_ceil(PERIOD_FRAMES);
+                         let mut wrote = 0;
+                         for _ in 0..budget {
+                             if ring.queued_frames() < PERIOD_FRAMES {
+@@ -405,7 +414,7 @@ impl AudioSink for MiAoSink {
+                         // at this wrote a single period per wake-up, which was
+                         // exactly the drain rate with no slack, and that is why
+                         // sleeping sounded worse then and is right now.
+-                        std::thread::sleep(std::time::Duration::from_millis(2));
++                        std::thread::sleep(nap);
+                         continue;
+                     }
+                     ring.fill(&mut buf);
+diff --git a/crates/slot/src/audio/ring.rs b/crates/slot/src/audio/ring.rs
+index 9e71727..11a3831 100644
+--- a/crates/slot/src/audio/ring.rs
++++ b/crates/slot/src/audio/ring.rs
+@@ -48,6 +48,7 @@ pub struct Ring {
+     rate: AtomicU32,
+     muted: AtomicBool,
+     idle: AtomicBool,
++    relaxed: AtomicBool,
+     overruns: AtomicU64,
+     underruns: AtomicU64,
+     consuming: AtomicBool,
+@@ -73,6 +74,7 @@ impl Ring {
+             room: Condvar::new(),
+             queued: AtomicUsize::new(0),
+             idle: AtomicBool::new(false),
++            relaxed: AtomicBool::new(false),
+             capacity: AtomicUsize::new(capacity_frames),
+             rate: AtomicU32::new(0),
+             muted: AtomicBool::new(false),
+@@ -219,6 +221,16 @@ impl Ring {
+         self.idle.store(idle, Ordering::Relaxed);
+     }
+ 
++    /// Nobody is watching or pressing anything, so sound may be handed on in
++    /// fewer, bigger pieces and the CPU left asleep between them.
++    pub fn set_relaxed(&self, relaxed: bool) {
++        self.relaxed.store(relaxed, Ordering::Relaxed);
++    }
++
++    pub fn relaxed(&self) -> bool {
++        self.relaxed.load(Ordering::Relaxed)
++    }
++
+     pub fn set_muted(&self, muted: bool) {
+         self.muted.store(muted, Ordering::Relaxed);
+         self.room.notify_all();
 diff --git a/crates/slot/src/audio/sfx.rs b/crates/slot/src/audio/sfx.rs
 index daf0f38..ee9256e 100644
 --- a/crates/slot/src/audio/sfx.rs
@@ -33223,8 +33881,40 @@ index daf0f38..ee9256e 100644
          let mut out = Vec::with_capacity(pcm.len());
          for v in resampled(pcm, sample_rate) {
              let s = v.clamp(-32768.0, 32767.0) as i16;
+diff --git a/crates/slot/src/device_app.rs b/crates/slot/src/device_app.rs
+index 42d2a1e..210d39e 100644
+--- a/crates/slot/src/device_app.rs
++++ b/crates/slot/src/device_app.rs
+@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
+ use slot::frontend::Frontend;
+ use slot::input::DeviceInput;
+ use slot::panel_turn::{panel_turn, PanelTurn};
++use slot::rest::{self, Rest};
+ use slot_gfx::{Compositor, FbdevSurface, Surface};
+ use slot_power::{trace_first_frame, DevicePlatform};
+ 
+@@ -211,6 +212,7 @@ pub fn run() {
+         frontend.drive_emulator();
+     }
+     let mut pacer = Pacer::new();
++    let mut rest = Rest::default();
+     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
+     loop {
+         pacer.wait();
+@@ -232,6 +234,11 @@ pub fn run() {
+             frontend.stop();
+             return;
+         }
++        if rest.resting(&mut frontend) {
++            input.wait(rest::LOOK);
++            pacer.last_return = None;
++            continue;
++        }
+         frontend.step_emulator(pacer.period, STEP_TIMEOUT);
+         frontend.render(&mut compositor, window);
+         let swap = Instant::now();
 diff --git a/crates/slot/src/frontend.rs b/crates/slot/src/frontend.rs
-index a96f949..ec83142 100644
+index a96f949..9ead104 100644
 --- a/crates/slot/src/frontend.rs
 +++ b/crates/slot/src/frontend.rs
 @@ -166,8 +166,12 @@ impl Frontend {
@@ -33256,7 +33946,20 @@ index a96f949..ec83142 100644
          compositor.draw_list(&self.draws);
      }
  
-@@ -752,6 +762,10 @@ impl Frontend {
+@@ -748,10 +758,23 @@ impl Frontend {
+         self.session.update(dt);
+     }
+ 
++    /// The screen is off with nothing left to draw on it. See `rest`.
++    pub fn screen_off(&self) -> bool {
++        self.rebuild.is_none() && self.session.screen_off()
++    }
++
++    pub fn app_mut(&mut self) -> &mut crate::app::App {
++        self.session.app_mut()
++    }
++
+     pub fn app(&self) -> &crate::app::App {
          self.session.app()
      }
  
@@ -33267,7 +33970,7 @@ index a96f949..ec83142 100644
      pub fn set_left_stick(&mut self, present: bool) {
          self.session.app_mut().set_left_stick(present);
      }
-@@ -1021,7 +1035,7 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
+@@ -1021,7 +1044,7 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
          }
      }
      let shown = hhmm(app.wall_secs());
@@ -33276,6 +33979,93 @@ index a96f949..ec83142 100644
          let face = word_ink(&shown, clocks.ink);
          clocks.shown = shown;
          let w = face.w;
+diff --git a/crates/slot/src/input/device.rs b/crates/slot/src/input/device.rs
+index 713c9ef..6131eb3 100644
+--- a/crates/slot/src/input/device.rs
++++ b/crates/slot/src/input/device.rs
+@@ -2,8 +2,8 @@ use std::fs::File;
+ use std::io::{Read, Write};
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Mutex};
+-use std::time::Instant;
++use std::sync::{Arc, Condvar, Mutex};
++use std::time::{Duration, Instant};
+ 
+ use slot_input::{Btn, InputSource, Millis, RawEvent};
+ 
+@@ -18,8 +18,14 @@ const PSY: &str = "/sys/class/power_supply";
+ 
+ const LID_POLL_MS: Millis = 150;
+ 
++#[derive(Default)]
++struct Pending {
++    events: Mutex<Vec<RawEvent>>,
++    arrived: Condvar,
++}
++
+ pub struct DeviceInput {
+-    pending: Arc<Mutex<Vec<RawEvent>>>,
++    pending: Arc<Pending>,
+     stick: Arc<AtomicBool>,
+     hall: Option<PathBuf>,
+     lid_shut: Option<bool>,
+@@ -46,7 +52,7 @@ impl DeviceInput {
+     }
+ 
+     fn open_traced(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>) -> Self {
+-        let pending: Arc<Mutex<Vec<RawEvent>>> = Arc::new(Mutex::new(Vec::new()));
++        let pending: Arc<Pending> = Arc::default();
+         let stick = Arc::new(AtomicBool::new(false));
+         for node in pick_devices(dev, sys) {
+             eprintln!(
+@@ -134,7 +140,7 @@ fn favour_this_thread() {
+ 
+ fn read_node(
+     node: &Path,
+-    queue: &Mutex<Vec<RawEvent>>,
++    queue: &Pending,
+     steers: &AtomicBool,
+     trace: Option<&Trace>,
+     hall_node: bool,
+@@ -185,9 +191,11 @@ fn read_node(
+             continue;
+         }
+         queue
++            .events
+             .lock()
+             .unwrap_or_else(|e| e.into_inner())
+             .extend(events);
++        queue.arrived.notify_one();
+     }
+ }
+ 
+@@ -235,6 +243,15 @@ impl DeviceInput {
+         self.stick.store(on, Ordering::Relaxed);
+     }
+ 
++    /// Until a button is pressed or let go, or `most` has gone by.
++    pub fn wait(&self, most: Duration) {
++        let events = self.pending.events.lock();
++        let events = events.unwrap_or_else(|e| e.into_inner());
++        if events.is_empty() {
++            drop(self.pending.arrived.wait_timeout(events, most));
++        }
++    }
++
+     fn read_lid(&self) -> Option<bool> {
+         let raw = std::fs::read_to_string(self.hall.as_ref()?).ok()?;
+         match raw.trim() {
+@@ -247,7 +264,8 @@ impl DeviceInput {
+ 
+ impl InputSource for DeviceInput {
+     fn poll(&mut self, now: Millis) -> Vec<RawEvent> {
+-        let mut out = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
++        let pending = self.pending.events.lock();
++        let mut out = std::mem::take(&mut *pending.unwrap_or_else(|e| e.into_inner()));
+         if self.hall.is_some() && now >= self.next_lid_poll {
+             self.next_lid_poll = now + LID_POLL_MS;
+             if let Some(shut) = self.read_lid() {
 diff --git a/crates/slot/src/kept_time.rs b/crates/slot/src/kept_time.rs
 new file mode 100644
 index 0000000..ac40a8d
@@ -33315,7 +34105,7 @@ index 0000000..ac40a8d
 +    }
 +}
 diff --git a/crates/slot/src/lib.rs b/crates/slot/src/lib.rs
-index 82029ca..5b5ee7b 100644
+index 82029ca..e843036 100644
 --- a/crates/slot/src/lib.rs
 +++ b/crates/slot/src/lib.rs
 @@ -29,6 +29,7 @@ pub mod face_builder;
@@ -33326,7 +34116,7 @@ index 82029ca..5b5ee7b 100644
  pub mod label_cache;
  pub mod latency;
  pub mod link_art_builder;
-@@ -38,6 +39,7 @@ pub mod link_radio;
+@@ -38,10 +39,12 @@ pub mod link_radio;
  pub mod link_screen;
  pub mod link_start;
  pub mod link_state;
@@ -33334,15 +34124,22 @@ index 82029ca..5b5ee7b 100644
  pub mod panel_turn;
  pub mod persist;
  pub mod prefetch;
+ pub mod resample;
++pub mod rest;
+ pub mod rewind;
+ pub mod root;
+ pub mod session;
 diff --git a/crates/slot/src/music/cache.rs b/crates/slot/src/music/cache.rs
 new file mode 100644
-index 0000000..c89c228
+index 0000000..1d452d1
 --- /dev/null
 +++ b/crates/slot/src/music/cache.rs
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,248 @@
 +//! What a disc's folder boiled down to, kept on the card. Without it every
 +//! start-up opens every song for its tags and shrinks every cover again.
 +
++use std::fs::File;
++use std::io::{BufRead, BufReader, Read};
 +use std::path::{Path, PathBuf};
 +use std::sync::Arc;
 +use std::time::UNIX_EPOCH;
@@ -33351,7 +34148,7 @@ index 0000000..c89c228
 +use super::library::{Detail, Disc, Track};
 +
 +const DIR: &str = "System/Cache/Music";
-+const VERSION: &str = "slot music 1";
++const VERSION: &str = "slot music 2";
 +
 +pub struct Cache {
 +    path: PathBuf,
@@ -33381,30 +34178,52 @@ index 0000000..c89c228
 +    }
 +
 +    pub fn load(&self, disc: &Disc) -> Option<Detail> {
-+        let bytes = std::fs::read(&self.path).ok()?;
-+        let mut rest = bytes.as_slice();
-+        if line(&mut rest)? != VERSION || line(&mut rest)? != self.stamp {
++        let (mut file, head) = self.head(disc)?;
++        let mut px = Vec::new();
++        file.read_to_end(&mut px).ok()?;
++        Some(Detail {
++            cover: Arc::new(Cover::from_pixels(px)?),
++            ..head
++        })
++    }
++
++    /// Without reading the cover, which is nearly all of the file.
++    pub fn tracks(&self, disc: &Disc) -> Option<Vec<Arc<Track>>> {
++        self.head(disc).map(|(_, head)| head.tracks)
++    }
++
++    fn head(&self, disc: &Disc) -> Option<(BufReader<File>, Detail)> {
++        let mut file = BufReader::new(File::open(&self.path).ok()?);
++        if line(&mut file)? != VERSION || line(&mut file)? != self.stamp {
 +            return None;
 +        }
-+        let count: usize = line(&mut rest)?.parse().ok()?;
-+        let title = line(&mut rest)?.to_string();
-+        let artist = line(&mut rest)?.to_string();
++        let count: usize = line(&mut file)?.parse().ok()?;
++        let title = line(&mut file)?;
++        let artist = line(&mut file)?;
 +        let mut tracks = Vec::new();
 +        for _ in 0..count {
-+            let mut parts = line(&mut rest)?.splitn(3, '\t');
++            let text = line(&mut file)?;
++            let mut parts = text.splitn(6, '\t');
 +            let song: usize = parts.next()?.parse().ok()?;
-+            tracks.push(Track {
++            let secs = parts.next()?.parse().ok();
++            let mut next = || parts.next().map(str::to_string);
++            tracks.push(Arc::new(Track {
 +                path: disc.songs.get(song)?.clone(),
-+                secs: parts.next()?.parse().ok(),
-+                title: parts.next()?.to_string(),
-+            });
++                secs,
++                artist: next()?,
++                album: next()?,
++                by: next()?,
++                title: next()?,
++            }));
 +        }
-+        Some(Detail {
++        let head = Detail {
 +            title,
 +            artist,
 +            tracks,
-+            cover: Arc::new(Cover::from_pixels(rest.to_vec())?),
-+        })
++            cover: Arc::default(),
++            mix: false,
++        };
++        Some((file, head))
 +    }
 +
 +    pub fn save(&self, disc: &Disc, detail: &Detail) {
@@ -33420,7 +34239,8 @@ index 0000000..c89c228
 +                return;
 +            };
 +            let secs = t.secs.map_or_else(|| "-".to_string(), |s| s.to_string());
-+            text.push_str(&format!("{song}\t{secs}\t{}\n", flat(&t.title)));
++            let words = [&t.artist, &t.album, &t.by, &t.title].map(|s| flat(s));
++            text.push_str(&format!("{song}\t{secs}\t{}\n", words.join("\t")));
 +        }
 +        let mut bytes = text.into_bytes();
 +        bytes.extend_from_slice(detail.cover.pixels());
@@ -33448,11 +34268,10 @@ index 0000000..c89c228
 +    format!("{:016x}", fnv(FNV, disc.dir.to_string_lossy().as_bytes()))
 +}
 +
-+fn line<'a>(rest: &mut &'a [u8]) -> Option<&'a str> {
-+    let end = rest.iter().position(|b| *b == b'\n')?;
-+    let (line, after) = rest.split_at(end);
-+    *rest = &after[1..];
-+    std::str::from_utf8(line).ok()
++fn line(file: &mut impl BufRead) -> Option<String> {
++    let mut text = Vec::new();
++    file.read_until(b'\n', &mut text).ok()?;
++    (text.pop()? == b'\n').then(|| String::from_utf8(text).ok())?
 +}
 +
 +/// A tag may hold a line break, which here would end the field.
@@ -33483,20 +34302,27 @@ index 0000000..c89c228
 +            dir,
 +            name: "One".into(),
 +            songs: songs.to_vec(),
++            loose: false,
 +        }
 +    }
 +
 +    fn detail(disc: &Disc) -> Detail {
-+        let track = |i: usize, title: &str, secs| Track {
-+            path: disc.songs[i].clone(),
-+            title: title.into(),
-+            secs,
++        let track = |i: usize, title: &str, secs| {
++            Arc::new(Track {
++                path: disc.songs[i].clone(),
++                title: title.into(),
++                secs,
++                artist: "Ann & Bob".into(),
++                album: String::new(),
++                by: "Ann".into(),
++            })
 +        };
 +        Detail {
 +            title: "Two\nLines".into(),
 +            artist: String::new(),
 +            tracks: vec![track(1, "B\tside", Some(61)), track(0, "", None)],
 +            cover: Arc::new(Cover::blank("One")),
++            mix: false,
 +        }
 +    }
 +
@@ -33514,7 +34340,10 @@ index 0000000..c89c228
 +        assert_eq!(now.tracks[0].title, "B side");
 +        assert_eq!(now.tracks[0].path, disc.songs[1]);
 +        assert_eq!((now.tracks[0].secs, now.tracks[1].secs), (Some(61), None));
++        assert_eq!(now.tracks[0].artist, "Ann & Bob");
++        assert_eq!((now.tracks[0].album.as_str(), now.tracks[0].by.as_str()), ("", "Ann"));
 +        assert_eq!(now.cover.pixels(), was.cover.pixels());
++        assert_eq!(cache.tracks(&disc), Some(now.tracks));
 +    }
 +
 +    #[test]
@@ -33556,10 +34385,10 @@ index 0000000..c89c228
 +}
 diff --git a/crates/slot/src/music/cover.rs b/crates/slot/src/music/cover.rs
 new file mode 100644
-index 0000000..2e8ea4c
+index 0000000..3f9b2ac
 --- /dev/null
 +++ b/crates/slot/src/music/cover.rs
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,520 @@
 +//! Album art: decoded once to a small square, then printed on a jewel case and
 +//! on a disc. Pixels only, so all of it can run on a worker.
 +
@@ -33591,6 +34420,7 @@ index 0000000..2e8ea4c
 +}
 +
 +/// `SIDE` x `SIDE` RGB.
++#[derive(Default)]
 +pub struct Cover {
 +    px: Vec<u8>,
 +}
@@ -33639,6 +34469,21 @@ index 0000000..2e8ea4c
 +        }
 +        let px = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
 +        Cover { px: px.collect() }
++    }
++
++    /// Four covers in one.
++    pub fn four(of: [&Cover; 4]) -> Cover {
++        let half = SIDE / 2;
++        let small = of.map(|c| c.sized(half, half));
++        let row = half as usize * 3;
++        let mut px = Vec::with_capacity((SIDE * SIDE * 3) as usize);
++        for pair in small.chunks_exact(2) {
++            for (left, right) in pair[0].chunks_exact(row).zip(pair[1].chunks_exact(row)) {
++                px.extend_from_slice(left);
++                px.extend_from_slice(right);
++            }
++        }
++        Cover { px }
 +    }
 +
 +    /// The colour the player sits on: the cover's own, dark enough for white
@@ -34027,6 +34872,19 @@ index 0000000..2e8ea4c
 +    }
 +
 +    #[test]
++    fn four_covers_take_a_corner_each() {
++        let n = (SIDE * SIDE) as usize;
++        let of = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [90, 90, 90]]
++            .map(|c: [u8; 3]| Cover::from_pixels(c.repeat(n)).expect("whole"));
++        let all = Cover::four([&of[0], &of[1], &of[2], &of[3]]);
++        assert_eq!(all.pixels().len(), n * 3);
++        assert_eq!(all.at(20, 20), [200, 0, 0]);
++        assert_eq!(all.at(SIDE - 20, 20), [0, 200, 0]);
++        assert_eq!(all.at(20, SIDE - 20), [0, 0, 200]);
++        assert_eq!(all.at(SIDE - 20, SIDE - 20), [90, 90, 90]);
++    }
++
++    #[test]
 +    fn rubbish_is_not_a_cover() {
 +        assert!(Cover::decode(b"").is_none());
 +        assert!(Cover::decode(b"GIF89a").is_none());
@@ -34051,13 +34909,347 @@ index 0000000..2e8ea4c
 +        }
 +    }
 +}
+diff --git a/crates/slot/src/music/index.rs b/crates/slot/src/music/index.rs
+new file mode 100644
+index 0000000..ba8b639
+--- /dev/null
++++ b/crates/slot/src/music/index.rs
+@@ -0,0 +1,327 @@
++//! Every song on the card, and the two shelves made out of them: all of them and
++//! then each artist's, and the playlists.
++//!
++//! A playlist is an `.m3u8` or `.m3u` in `Playlists`, which is a text file with
++//! a song's path on each line, from the playlist's own folder or from the top of
++//! the card. A picture of the same name is its cover.
++
++use std::collections::HashMap;
++use std::path::{Component, Path, PathBuf};
++use std::sync::Arc;
++
++use super::cover::Cover;
++use super::library::{self, file_name, has_ext, natural, Detail, Disc, Track};
++
++pub const DIR: &str = "Playlists";
++
++pub const EVERYTHING: &str = "All Songs";
++const NOBODY: &str = "Unknown Artist";
++
++struct Song {
++    track: Arc<Track>,
++    /// The disc it came from, for its cover.
++    disc: usize,
++}
++
++struct Mix {
++    name: String,
++    /// Into `Index::songs`.
++    songs: Vec<usize>,
++    /// The playlist it is, which may have a picture of its own.
++    file: Option<PathBuf>,
++}
++
++#[derive(Default)]
++pub struct Index {
++    songs: Vec<Song>,
++    artists: Vec<Mix>,
++    playlists: Vec<Mix>,
++}
++
++impl Index {
++    pub fn add(&mut self, disc: usize, tracks: Vec<Arc<Track>>) {
++        let songs = tracks.into_iter().map(|track| Song { track, disc });
++        self.songs.extend(songs);
++    }
++
++    /// Once every disc is added.
++    pub fn sort(&mut self, root: &Path) {
++        self.artists = self.by_artist();
++        self.playlists = self.read_playlists(root);
++        eprintln!(
++            "slot: music: {} songs by {} artists, {} playlists",
++            self.songs.len(),
++            self.artists.len().saturating_sub(1),
++            self.playlists.len()
++        );
++    }
++
++    pub fn artists(&self) -> Vec<String> {
++        names(&self.artists)
++    }
++
++    pub fn playlists(&self) -> Vec<String> {
++        names(&self.playlists)
++    }
++
++    pub fn artist(&self, root: &Path, discs: &[Disc], i: usize) -> Option<Detail> {
++        self.detail(root, discs, self.artists.get(i)?)
++    }
++
++    pub fn playlist(&self, root: &Path, discs: &[Disc], i: usize) -> Option<Detail> {
++        self.detail(root, discs, self.playlists.get(i)?)
++    }
++
++    fn by_artist(&self) -> Vec<Mix> {
++        if self.songs.is_empty() {
++            return Vec::new();
++        }
++        let mut all: Vec<usize> = (0..self.songs.len()).collect();
++        let title = |i: &usize| self.songs[*i].track.title.as_str();
++        all.sort_by(|a, b| natural(title(a), title(b)));
++
++        let mut artists: HashMap<String, Mix> = HashMap::new();
++        for (i, song) in self.songs.iter().enumerate() {
++            let name = match song.track.by.as_str() {
++                "" => NOBODY,
++                by => by,
++            };
++            let mix = artists.entry(name.to_lowercase()).or_insert_with(|| Mix {
++                name: name.to_string(),
++                songs: Vec::new(),
++                file: None,
++            });
++            mix.songs.push(i);
++        }
++        let mut artists: Vec<Mix> = artists.into_values().collect();
++        artists.sort_by(|a, b| {
++            let nobody = |m: &Mix| m.name == NOBODY;
++            let plain = |m: &Mix| m.name.to_lowercase();
++            let key = |s: &str| s.strip_prefix("the ").unwrap_or(s).to_string();
++            nobody(a)
++                .cmp(&nobody(b))
++                .then_with(|| natural(&key(&plain(a)), &key(&plain(b))))
++        });
++        for mix in &mut artists {
++            // Stable, so an album keeps its own order.
++            let album = |i: &usize| self.songs[*i].track.album.as_str();
++            mix.songs.sort_by(|a, b| natural(album(a), album(b)));
++        }
++        let mut shelf = vec![Mix {
++            name: EVERYTHING.into(),
++            songs: all,
++            file: None,
++        }];
++        shelf.append(&mut artists);
++        shelf
++    }
++
++    fn read_playlists(&self, root: &Path) -> Vec<Mix> {
++        let dir = root.join(DIR);
++        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
++            .into_iter()
++            .flatten()
++            .flatten()
++            .map(|e| e.path())
++            .filter(|p| has_ext(p, &["m3u8", "m3u"]) && !file_name(p).starts_with('.'))
++            .collect();
++        files.sort_by(|a, b| natural(&file_name(a), &file_name(b)));
++        if files.is_empty() {
++            return Vec::new();
++        }
++        let at: HashMap<String, usize> = self
++            .songs
++            .iter()
++            .enumerate()
++            .filter_map(|(i, s)| Some((key(s.track.path.strip_prefix(root).ok()?)?, i)))
++            .collect();
++        let read = |file: PathBuf| {
++            let bytes = std::fs::read(&file)
++                .map_err(|e| eprintln!("slot: music: {}: {e}", file.display()))
++                .ok()?;
++            let (name, lines) = parse(&bytes);
++            let found: Vec<usize> = lines
++                .iter()
++                .filter_map(|l| at.get(&place(root, l)?).copied())
++                .collect();
++            if found.len() < lines.len() {
++                let lost = lines.len() - found.len();
++                eprintln!("slot: music: {}: {lost} songs not found", file.display());
++            }
++            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
++            Some(Mix {
++                name: name.unwrap_or_else(|| stem.into_owned()),
++                songs: found,
++                file: Some(file),
++            })
++        };
++        files.into_iter().filter_map(read).collect()
++    }
++
++    fn detail(&self, root: &Path, discs: &[Disc], mix: &Mix) -> Option<Detail> {
++        let songs = || mix.songs.iter().filter_map(|i| self.songs.get(*i));
++        let own = mix.file.as_deref().and_then(library::named_art);
++        let cover = match own {
++            Some(cover) => Arc::new(cover),
++            None => {
++                let mut seen: Vec<&Path> = Vec::new();
++                let mut covers: Vec<Arc<Cover>> = Vec::new();
++                for song in songs() {
++                    let Some(disc) = discs.get(song.disc) else {
++                        continue;
++                    };
++                    // One cover for a disc, and one for each loose song.
++                    let from = match disc.loose {
++                        true => song.track.path.as_path(),
++                        false => disc.dir.as_path(),
++                    };
++                    if seen.contains(&from) {
++                        continue;
++                    }
++                    seen.push(from);
++                    let cover = match disc.loose {
++                        true => library::song_art(from).map(Arc::new),
++                        false => library::detail(root, disc, &|| false).map(|d| d.cover),
++                    };
++                    covers.extend(cover);
++                    // A song with no art is passed over, but not for ever.
++                    if covers.len() == 4 || seen.len() == 12 {
++                        break;
++                    }
++                }
++                match covers.as_slice() {
++                    [a, b, c, d] => Arc::new(Cover::four([a, b, c, d])),
++                    [one, ..] => one.clone(),
++                    [] => Arc::new(Cover::blank(&mix.name)),
++                }
++            }
++        };
++        Some(Detail {
++            title: mix.name.clone(),
++            artist: String::new(),
++            tracks: songs().map(|s| s.track.clone()).collect(),
++            cover,
++            mix: true,
++        })
++    }
++}
++
++fn names(of: &[Mix]) -> Vec<String> {
++    of.iter().map(|m| m.name.clone()).collect()
++}
++
++/// The name a playlist gives itself, and its songs as they are written.
++fn parse(bytes: &[u8]) -> (Option<String>, Vec<String>) {
++    let text = match std::str::from_utf8(bytes) {
++        Ok(text) => text.trim_start_matches('\u{feff}').to_string(),
++        // An old `.m3u` has no encoding of its own; this is the likeliest.
++        Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
++    };
++    let (mut name, mut songs) = (None, Vec::new());
++    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
++        if let Some(says) = line.strip_prefix("#PLAYLIST:") {
++            name = Some(says.trim().to_string()).filter(|n| !n.is_empty());
++        } else if !line.starts_with('#') {
++            songs.push(line.to_string());
++        }
++    }
++    (name, songs)
++}
++
++/// A playlist's line as a `key`. One written on a PC has backslashes, and may
++/// have the drive the card was.
++fn place(root: &Path, line: &str) -> Option<String> {
++    let line = line.replace('\\', "/");
++    let line = match line.as_bytes() {
++        [drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &line[2..],
++        _ => line.as_str(),
++    };
++    let top = format!("{}/", root.to_string_lossy());
++    let path = match (line.strip_prefix(&top), line.strip_prefix('/')) {
++        (Some(rest), _) | (None, Some(rest)) => PathBuf::from(rest),
++        (None, None) => Path::new(DIR).join(line),
++    };
++    key(&path)
++}
++
++/// A path from the top of the card, however it was spelled: the card's file
++/// system does not tell capitals apart either. `None` for one that leaves it.
++fn key(path: &Path) -> Option<String> {
++    let mut parts: Vec<String> = Vec::new();
++    for c in path.components() {
++        match c {
++            Component::Normal(p) => parts.push(p.to_string_lossy().to_lowercase()),
++            Component::ParentDir => drop(parts.pop()?),
++            _ => {}
++        }
++    }
++    Some(parts.join("/"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_song_is_found_however_its_path_is_written() {
++        let root = Path::new("/mnt/SDCARD");
++        for line in [
++            "../Music/Album/01 One.flac",
++            "..\\Music\\Album\\01 One.flac",
++            "/Music/Album/01 One.flac",
++            "G:\\Music\\Album\\01 One.flac",
++            "/mnt/SDCARD/Music/Album/01 One.flac",
++            "../music/./ALBUM/01 one.FLAC",
++        ] {
++            let at = place(root, line);
++            assert_eq!(at.as_deref(), Some("music/album/01 one.flac"), "{line}");
++        }
++        assert_eq!(place(root, "../../etc/passwd"), None);
++    }
++
++    #[test]
++    fn a_playlist_is_its_songs_in_order_and_maybe_a_name() {
++        let text = "\u{feff}#EXTM3U\r\n#PLAYLIST:夜\r\n#EXTINF:20,A\r\na.flac\r\n\r\nb.mp3\r\n";
++        let (name, songs) = parse(text.as_bytes());
++        assert_eq!(name.as_deref(), Some("夜"));
++        assert_eq!(songs, ["a.flac", "b.mp3"]);
++        assert_eq!(parse(b"caf\xe9.mp3").1, ["café.mp3"]);
++    }
++
++    fn song(title: &str, by: &str, album: &str) -> Arc<Track> {
++        Arc::new(Track {
++            path: PathBuf::from(format!("/card/Music/{album}/{title}.flac")),
++            title: title.into(),
++            secs: None,
++            artist: by.into(),
++            album: album.into(),
++            by: by.into(),
++        })
++    }
++
++    #[test]
++    fn everything_comes_first_and_then_each_artist() {
++        let mut index = Index::default();
++        index.add(0, vec![song("Zed", "The Ants", "Two"), song("B", "the ants", "Two")]);
++        index.add(1, vec![song("C", "The Ants", "One"), song("A", "", "")]);
++        index.add(2, vec![song("D", "Bees", "X")]);
++        index.sort(Path::new("/nowhere"));
++        assert_eq!(
++            index.artists(),
++            [EVERYTHING, "The Ants", "Bees", "Unknown Artist"]
++        );
++        let titles = |m: &Mix| -> Vec<&str> {
++            let songs = m.songs.iter();
++            songs.map(|i| index.songs[*i].track.title.as_str()).collect()
++        };
++        assert_eq!(titles(&index.artists[0]), ["A", "B", "C", "D", "Zed"]);
++        assert_eq!(titles(&index.artists[1]), ["C", "Zed", "B"], "album by album");
++    }
++
++    #[test]
++    fn a_card_with_no_songs_has_neither() {
++        let mut index = Index::default();
++        index.sort(Path::new("/nowhere"));
++        assert!(index.artists().is_empty() && index.playlists().is_empty());
++    }
++}
 diff --git a/crates/slot/src/music/library.rs b/crates/slot/src/music/library.rs
 new file mode 100644
-index 0000000..1728bcb
+index 0000000..1d38eac
 --- /dev/null
 +++ b/crates/slot/src/music/library.rs
-@@ -0,0 +1,426 @@
-+//! The CDs on the card. Any folder under `Music` that holds songs is one disc.
+@@ -0,0 +1,504 @@
++//! The CDs on the card. Any folder under `Music` that holds songs is one disc,
++//! but for `Music` itself and `Music/Singles`, whose songs belong to none.
 +
 +use std::cmp::Ordering;
 +use std::collections::HashSet;
@@ -34079,6 +35271,8 @@ index 0000000..1728bcb
 +/// `Music/Artist/Album/CD 1` and no further.
 +const DEPTH: usize = 3;
 +
++const SINGLES: &str = "singles";
++
 +const SONGS: [&str; 2] = ["flac", "mp3"];
 +const ART: [&str; 3] = ["jpg", "jpeg", "png"];
 +const ART_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
@@ -34089,6 +35283,8 @@ index 0000000..1728bcb
 +    pub dir: PathBuf,
 +    pub name: String,
 +    pub songs: Vec<PathBuf>,
++    /// Songs by themselves, and not a CD.
++    pub loose: bool,
 +}
 +
 +#[derive(Clone, PartialEq, Eq, Debug)]
@@ -34096,14 +35292,21 @@ index 0000000..1728bcb
 +    pub path: PathBuf,
 +    pub title: String,
 +    pub secs: Option<u32>,
++    pub artist: String,
++    pub album: String,
++    /// Whose songs it is among: the album's artist, so a guest on one song does
++    /// not get a case of their own.
++    pub by: String,
 +}
 +
 +#[derive(Clone)]
 +pub struct Detail {
 +    pub title: String,
 +    pub artist: String,
-+    pub tracks: Vec<Track>,
++    pub tracks: Vec<Arc<Track>>,
 +    pub cover: Arc<Cover>,
++    /// Songs from all over, which each have an artist and an album to show.
++    pub mix: bool,
 +}
 +
 +impl Detail {
@@ -34146,11 +35349,32 @@ index 0000000..1728bcb
 +        return;
 +    }
 +    songs.sort_by(|a, b| natural(&file_name(a), &file_name(b)));
++    let name = file_name(dir);
++    let loose = depth == 0 || (depth == 1 && name.eq_ignore_ascii_case(SINGLES));
 +    found.push(Disc {
 +        dir: dir.to_path_buf(),
-+        name: file_name(dir),
++        name,
 +        songs,
++        loose,
 +    });
++}
++
++/// Only the songs, which for a disc read before is a few lines off the card.
++pub fn tracks(root: &Path, disc: &Disc, stop: &dyn Fn() -> bool) -> Option<Vec<Arc<Track>>> {
++    Cache::of(root, disc, &pictures(&disc.dir))
++        .tracks(disc)
++        .or_else(|| detail(root, disc, stop).map(|d| d.tracks))
++}
++
++/// A loose song's own art: a picture of the same name, or the one inside it.
++pub fn song_art(path: &Path) -> Option<Cover> {
++    named_art(path).or_else(|| Cover::decode(&tags(path, true).art?))
++}
++
++/// A picture beside `path` with the same name.
++pub fn named_art(path: &Path) -> Option<Cover> {
++    let beside = ART.iter().map(|ext| path.with_extension(ext));
++    folder_art(&beside.filter(|p| p.is_file()).collect::<Vec<_>>())
 +}
 +
 +/// Everything the shelf and the player show for a disc. The first time, that
@@ -34176,6 +35400,9 @@ index 0000000..1728bcb
 +            path: path.clone(),
 +            title: tags.title.clone().unwrap_or_else(|| title_from(path)),
 +            secs: tags.secs,
++            artist: tags.artist.clone().unwrap_or_default(),
++            album: tags.album.clone().unwrap_or_default(),
++            by: filed_under(&tags),
 +        };
 +        read.push((tags, track));
 +    }
@@ -34194,13 +35421,27 @@ index 0000000..1728bcb
 +    let detail = Detail {
 +        title,
 +        artist,
-+        tracks: read.into_iter().map(|(_, track)| track).collect(),
++        tracks: read.into_iter().map(|(_, t)| Arc::new(t)).collect(),
 +        cover: Arc::new(cover),
++        mix: false,
 +    };
 +    if sound {
 +        cache.save(disc, &detail);
 +    }
 +    Some(detail)
++}
++
++const MANY: [&str; 4] = ["various artists", "various", "va", "v.a."];
++
++/// Nothing when the tags do not say.
++fn filed_under(tags: &Tags) -> String {
++    let album = tags.album_artist.as_deref();
++    let album = album.filter(|a| !MANY.contains(&a.to_lowercase().as_str()));
++    let by = album.or(tags.artist.as_deref()).unwrap_or_default();
++    let low = by.to_ascii_lowercase();
++    let guest = [" feat.", " ft.", " featuring ", " (feat", " (ft"];
++    let end = guest.iter().filter_map(|g| low.find(g)).min();
++    by[..end.unwrap_or(by.len())].trim().to_string()
 +}
 +
 +/// Whether the tags' disc and track numbers give an order. Half a set of them
@@ -34366,21 +35607,21 @@ index 0000000..1728bcb
 +    }
 +}
 +
-+fn file_name(path: &Path) -> String {
++pub fn file_name(path: &Path) -> String {
 +    path.file_name()
 +        .unwrap_or_default()
 +        .to_string_lossy()
 +        .into_owned()
 +}
 +
-+fn has_ext(path: &Path, exts: &[&str]) -> bool {
++pub fn has_ext(path: &Path, exts: &[&str]) -> bool {
 +    path.extension()
 +        .and_then(|e| e.to_str())
 +        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 +}
 +
 +/// Case-blind, with runs of digits compared as numbers, so 2 is before 10.
-+fn natural(a: &str, b: &str) -> Ordering {
++pub fn natural(a: &str, b: &str) -> Ordering {
 +    let (a, b) = (a.to_lowercase(), b.to_lowercase());
 +    let (mut x, mut y) = (a.as_str(), b.as_str());
 +    loop {
@@ -34444,6 +35685,25 @@ index 0000000..1728bcb
 +    }
 +
 +    #[test]
++    fn a_guest_does_not_get_a_case_of_their_own() {
++        let by = |artist: &str, album_artist: &str| {
++            let text = |s: &str| (!s.is_empty()).then(|| s.to_string());
++            filed_under(&Tags {
++                artist: text(artist),
++                album_artist: text(album_artist),
++                ..Tags::default()
++            })
++        };
++        assert_eq!(by("Ann feat. Bob", ""), "Ann");
++        assert_eq!(by("Ann (ft. Bob)", ""), "Ann");
++        assert_eq!(by("ÀÉ Featuring Bob", ""), "ÀÉ");
++        assert_eq!(by("Bob", "Ann"), "Ann");
++        assert_eq!(by("Bob", "Various Artists"), "Bob");
++        assert_eq!(by("Daft Left", ""), "Daft Left");
++        assert_eq!(by("", ""), "");
++    }
++
++    #[test]
 +    fn a_track_number_may_carry_its_total() {
 +        assert_eq!(leading_number("3/22"), Some(3));
 +        assert_eq!(leading_number("07"), Some(7));
@@ -34464,10 +35724,19 @@ index 0000000..1728bcb
 +        put("Music/Illinois/cover.jpg");
 +        put("Music/Artist/Album/1.mp3");
 +        put("Music/Empty/notes.txt");
-+        let discs = scan(root.path());
++        put("Music/By Itself.mp3");
++        put("Music/singles/Another.mp3");
++        put("Music/Artist/Singles/1.mp3");
++        let found = scan(root.path());
++        let of = |loose: bool| -> Vec<_> {
++            let these = found.iter().filter(|d| d.loose == loose);
++            these.cloned().collect()
++        };
++        assert_eq!(of(true).len(), 2);
++        let discs = of(false);
 +        let names: Vec<_> = discs.iter().map(|d| d.name.as_str()).collect();
-+        assert_eq!(names, ["Album", "Illinois"]);
-+        let songs: Vec<_> = discs[1].songs.iter().map(|p| file_name(p)).collect();
++        assert_eq!(names, ["Album", "Singles", "Illinois"]);
++        let songs: Vec<_> = discs[2].songs.iter().map(|p| file_name(p)).collect();
 +        assert_eq!(songs, ["2 a.FLAC", "10 b.flac"]);
 +    }
 +
@@ -34485,12 +35754,12 @@ index 0000000..1728bcb
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..3bf3089
+index 0000000..97a059b
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1204 @@
-+//! The CD shelf: a second shelf beside the games, and the player its discs go
-+//! into. It gets its cases ready as soon as there is no game to be in the way
+@@ -0,0 +1,1440 @@
++//! The music shelves beside the games, of CDs, of songs by artist and of
++//! playlists, and the player that what is on them goes into. It gets its cases ready as soon as there is no game to be in the way
 +//! of, and gives everything back when one starts.
 +//!
 +//! It lies over `Phase::Shelf` rather than being a phase of its own, so the
@@ -34499,6 +35768,7 @@ index 0000000..3bf3089
 +
 +mod cache;
 +mod cover;
++mod index;
 +pub mod library;
 +mod player;
 +mod words;
@@ -34511,12 +35781,13 @@ index 0000000..3bf3089
 +
 +use slot_gfx::{out_h, Canvas, Compositor, Draw, TexId};
 +use slot_input::{Action, Btn, Millis};
-+use slot_store::ScrollSound;
++use slot_store::{Carousel, ScrollSound};
 +use slot_ui::{arrows_hint_face, ease, hint_face, repeat_gap, UndoFace, OMEGA, REPEAT_DELAY_MS};
 +
 +use crate::app::App;
 +use crate::audio::{Ring, Sfx};
 +use cover::{case_size, rings, Cover, Face, CASE_H, SIDE};
++use index::Index;
 +use library::{Detail, Disc};
 +use player::Player;
 +use words::Words;
@@ -34587,15 +35858,69 @@ index 0000000..3bf3089
 +    Ejecting(f32),
 +}
 +
++/// A case: its shelf, and its place there.
++type Key = (Carousel, usize);
++
 +enum Job {
-+    Look(usize),
-+    Print(usize, Arc<Cover>),
++    Look(Key),
++    Print(Key, Arc<Cover>),
++    /// Nothing is waiting, so on with reading every song on the card.
++    Index,
 +}
 +
 +enum Made {
-+    Discs(Vec<Disc>),
-+    Look(usize, Detail, Box<[Face; 2]>),
-+    Print(usize, Box<[Face; 3]>),
++    Names(Carousel, Vec<String>),
++    Look(Key, Detail, Box<[Face; 2]>),
++    Print(Key, Box<[Face; 3]>),
++}
++
++/// One shelf and how far along it is.
++#[derive(Default)]
++struct Row {
++    /// What each is called until its tags are read, once it is known what
++    /// there is.
++    names: Option<Vec<String>>,
++    index: usize,
++    scroll: f32,
++    vel: f32,
++}
++
++impl Row {
++    fn count(&self) -> usize {
++        self.names.as_ref().map_or(0, Vec::len)
++    }
++
++    /// The shelf is a ring: the way round to `index` that is nearest.
++    fn target(&self) -> f32 {
++        let n = self.count() as f32;
++        if n == 0.0 {
++            return self.scroll;
++        }
++        self.scroll + (self.index as f32 - self.scroll + n / 2.0).rem_euclid(n) - n / 2.0
++    }
++
++    /// The cases up to `ahead` away, nearest first.
++    fn near(&self, ahead: usize) -> Vec<usize> {
++        let n = self.count();
++        let mut near = Vec::new();
++        if n == 0 {
++            return near;
++        }
++        for d in 0..=ahead {
++            for i in [self.index + d, self.index + n * ahead - d] {
++                if !near.contains(&(i % n)) {
++                    near.push(i % n);
++                }
++            }
++        }
++        near
++    }
++
++    fn stand_at(&mut self, i: usize) {
++        self.index = i;
++        self.scroll = i as f32;
++        self.vel = 0.0;
++    }
 +}
 +
 +struct Look {
@@ -34605,7 +35930,7 @@ index 0000000..3bf3089
 +}
 +
 +struct Loaded {
-+    index: usize,
++    key: Key,
 +    detail: Detail,
 +    ground: [u8; 3],
 +    /// The player's print and the rings over it, then the small whole disc that
@@ -34619,18 +35944,19 @@ index 0000000..3bf3089
 +    root: PathBuf,
 +    view: View,
 +    worker: Option<Worker>,
-+    discs: Option<Vec<Disc>>,
-+    looks: HashMap<usize, Look>,
-+    index: usize,
-+    scroll: f32,
-+    vel: f32,
++    /// The shelves to go between, which may not include the games.
++    carousels: Vec<Carousel>,
++    /// The one in front.
++    at: Carousel,
++    rows: [Row; 3],
++    looks: HashMap<Key, Look>,
 +    /// The direction held down, when it next counts and how often it has.
 +    held: Option<(Btn, Millis, usize)>,
 +    /// The song picked out in the player and for how long, when it is not just
 +    /// the one playing.
 +    pick: Option<(usize, f32)>,
-+    /// Up and down between the shelves, without end: the games are at the even
-+    /// numbers and the CDs at the odd.
++    /// Up and down between the shelves, without end: a whole number is one of
++    /// `carousels`, going round.
 +    deck: f32,
 +    deck_vel: f32,
 +    deck_to: i32,
@@ -34651,6 +35977,17 @@ index 0000000..3bf3089
 +    free: f32,
 +    /// When the worker started, until its first cases are in.
 +    asked: Option<Instant>,
++    dark: bool,
++}
++
++/// Where a shelf of music is in `Music::rows`.
++fn place_of(which: Carousel) -> Option<usize> {
++    match which {
++        Carousel::Games => None,
++        Carousel::Cds => Some(0),
++        Carousel::Songs => Some(1),
++        Carousel::Playlists => Some(2),
++    }
 +}
 +
 +impl Music {
@@ -34690,19 +36027,48 @@ index 0000000..3bf3089
 +            .map(|l| (l.player.track(), l.player.ms()))
 +    }
 +
++    /// What is on the shelf in front, or on the CDs' from the games.
 +    pub fn titles(&self) -> Vec<String> {
-+        let discs = self.discs.iter().flatten().enumerate();
-+        discs.map(|(i, d)| self.title(i, d)).collect()
++        let at = self.at_or_cds();
++        (0..self.row(at).map_or(0, Row::count))
++            .map(|i| self.title((at, i)))
++            .collect()
 +    }
 +
 +    pub fn index(&self) -> usize {
-+        self.index
++        self.row(self.at_or_cds()).map_or(0, |r| r.index)
++    }
++
++    pub fn carousel(&self) -> Carousel {
++        self.at
++    }
++
++    /// How often the sound has run dry. See `rest`.
++    pub fn starved(&self) -> u32 {
++        self.loaded.as_ref().map_or(0, |l| l.player.starved())
++    }
++
++    fn at_or_cds(&self) -> Carousel {
++        match self.at {
++            Carousel::Games => Carousel::Cds,
++            at => at,
++        }
++    }
++
++    fn row(&self, which: Carousel) -> Option<&Row> {
++        place_of(which).map(|i| &self.rows[i])
++    }
++
++    fn row_mut(&mut self, which: Carousel) -> Option<&mut Row> {
++        place_of(which).map(|i| &mut self.rows[i])
 +    }
 +
 +    /// Whether everything asked of the worker has come back.
 +    pub fn settled(&self) -> bool {
-+        self.discs.is_some()
-+            && self.near().iter().all(|i| self.looks.contains_key(i))
++        let known = |c: &Carousel| self.row(*c).is_none_or(|r| r.names.is_some());
++        self.worker.is_some()
++            && self.carousels.iter().all(known)
++            && self.near().iter().all(|key| self.looks.contains_key(key))
 +            && self.loaded.as_ref().is_none_or(|l| l.print.is_some())
 +    }
 +
@@ -34721,6 +36087,54 @@ index 0000000..3bf3089
 +        self.sound = sound;
 +    }
 +
++    /// The screen has gone off, or come back on.
++    pub fn set_dark(&mut self, dark: bool) {
++        if dark {
++            self.pace.tick(false);
++        }
++        self.dark = dark;
++        if let Some(l) = &self.loaded {
++            l.player.set_dark(dark);
++        }
++    }
++
++    pub fn set_carousels(&mut self, carousels: Vec<Carousel>) {
++        if self.carousels == carousels {
++            return;
++        }
++        self.carousels = carousels;
++        let gone = |c: Carousel| !self.carousels.contains(&c);
++        if self.loaded.as_ref().is_some_and(|l| gone(l.key.0)) {
++            self.eject_now();
++            self.view = View::Shelf;
++        }
++        if !self.carousels.contains(&self.at) {
++            self.at = self.carousels.first().copied().unwrap_or_default();
++            self.view = View::Shelf;
++        }
++        match self.at {
++            Carousel::Games => self.close(),
++            _ if self.view == View::Closed => self.open(),
++            _ => {}
++        }
++        self.stand();
++    }
++
++    /// Straight to the shelf in front, with no slide.
++    fn stand(&mut self) {
++        let at = self.carousels.iter().position(|c| *c == self.at);
++        self.deck_to = at.unwrap_or(0) as i32;
++        (self.deck, self.deck_vel) = (self.deck_to as f32, 0.0);
++    }
++
++    /// The shelf at a whole number of `deck`.
++    fn shelf_at(&self, deck: i32) -> Carousel {
++        match self.carousels.len() {
++            0 => Carousel::Games,
++            n => self.carousels[deck.rem_euclid(n as i32) as usize],
++        }
++    }
++
 +    pub fn pause(&mut self) {
 +        if let Some(l) = &self.loaded {
 +            l.player.pause(true);
@@ -34732,6 +36146,9 @@ index 0000000..3bf3089
 +    pub fn release(&mut self) {
 +        self.free = 0.0;
 +        (self.deck, self.deck_vel, self.deck_to) = (0.0, 0.0, 0);
++        self.at = Carousel::Games;
++        self.view = View::Closed;
++        self.carousels.clear();
 +        if self.worker.is_none() && self.loaded.is_none() && self.hints.is_empty() {
 +            return;
 +        }
@@ -34743,8 +36160,9 @@ index 0000000..3bf3089
 +        self.worker = None;
 +        self.asked = None;
 +        self.arrived.clear();
-+        self.discs = None;
-+        self.view = View::Closed;
++        for row in &mut self.rows {
++            row.names = None;
++        }
 +        self.held = None;
 +    }
 +
@@ -34771,7 +36189,11 @@ index 0000000..3bf3089
 +            }
 +            _ => return false,
 +        };
++        let alone = self.carousels.len() < 2;
 +        match (self.view, btn) {
++            // With nowhere to go, the games keep them.
++            (View::Closed, Btn::Up | Btn::Down) if alone => return false,
++            (View::Shelf, Btn::Up | Btn::Down) if alone => {}
 +            // On the game shelf too, where slot has these jump by letter.
 +            (View::Closed | View::Shelf, Btn::Up) => self.swap(-1),
 +            (View::Closed | View::Shelf, Btn::Down) => self.swap(1),
@@ -34795,17 +36217,21 @@ index 0000000..3bf3089
 +
 +    fn swap(&mut self, by: i32) {
 +        self.deck_to += by;
++        self.at = self.shelf_at(self.deck_to);
 +        self.sfx = Some(Sfx::Deck(self.sound));
-+        match self.view {
-+            View::Closed => self.open(),
-+            _ => self.close(),
++        self.held = None;
++        match self.at {
++            Carousel::Games => self.close(),
++            _ => self.open(),
 +        }
 +    }
 +
 +    fn open(&mut self) {
 +        self.view = View::Shelf;
 +        // Somewhere to put them, for a card that has none.
-+        let _ = std::fs::create_dir_all(self.root.join(library::DIR));
++        for dir in [library::DIR, index::DIR] {
++            let _ = std::fs::create_dir_all(self.root.join(dir));
++        }
 +        self.start();
 +    }
 +
@@ -34854,40 +36280,46 @@ index 0000000..3bf3089
 +    }
 +
 +    fn step(&mut self, by: i32) {
-+        let n = self.count();
++        let Some(row) = self.row_mut(self.at) else {
++            return;
++        };
++        let n = row.count();
 +        if n > 1 {
-+            self.index = (self.index as i32 + by).rem_euclid(n as i32) as usize;
++            row.index = (row.index as i32 + by).rem_euclid(n as i32) as usize;
 +            self.sfx = Some(Sfx::Case(self.sound));
 +        }
 +    }
 +
-+    fn count(&self) -> usize {
-+        self.discs.as_ref().map_or(0, Vec::len)
-+    }
-+
 +    fn insert(&mut self, ring: &Arc<Ring>) {
-+        if self.loaded.as_ref().is_some_and(|l| l.index == self.index) {
++        let Some(key) = self.row(self.at).map(|r| (self.at, r.index)) else {
++            return;
++        };
++        if self.loaded.as_ref().is_some_and(|l| l.key == key) {
 +            self.view = View::Playing(0.0);
 +            return;
 +        }
 +        // Until its tags are read there is nothing to show and no order to
 +        // play in; a second press a moment later works.
-+        let Some(look) = self.looks.get(&self.index) else {
++        let Some(look) = self.looks.get(&key) else {
 +            return;
 +        };
 +        let detail = look.detail.clone();
++        if detail.tracks.is_empty() {
++            return;
++        }
 +        self.eject_now();
 +        let songs = detail.tracks.iter().map(|t| t.path.clone()).collect();
 +        if let Some(w) = &self.worker {
-+            w.print(self.index, detail.cover.clone());
++            w.print(key, detail.cover.clone());
 +        }
 +        self.loaded = Some(Loaded {
-+            index: self.index,
++            key,
 +            ground: detail.cover.ground(),
 +            detail,
 +            print: None,
 +            player: Player::load(songs, ring.clone(), self.volume),
 +        });
++        self.set_dark(self.dark);
 +        self.turn = 0.0;
 +        self.spin = 0.0;
 +        self.held = None;
@@ -34903,9 +36335,15 @@ index 0000000..3bf3089
 +            return;
 +        }
 +        l.player.pause(true);
-+        self.index = l.index;
-+        self.scroll = l.index as f32;
-+        self.vel = 0.0;
++        let (shelf, i) = l.key;
++        if let Some(row) = self.row_mut(shelf) {
++            row.stand_at(i);
++        }
++        // It may have been started from another shelf than the one in front.
++        if shelf != self.at {
++            self.at = shelf;
++            self.stand();
++        }
 +        self.pick = None;
 +        self.held = None;
 +        self.sfx = Some(Sfx::Eject);
@@ -34942,7 +36380,8 @@ index 0000000..3bf3089
 +
 +    pub fn update(&mut self, dt: f32, now: Millis) {
 +        self.free += dt;
-+        if self.worker.is_none() && self.free >= READY_S {
++        let wanted = self.carousels.iter().any(|c| *c != Carousel::Games);
++        if wanted && self.worker.is_none() && self.free >= READY_S {
 +            self.start();
 +        }
 +        self.receive();
@@ -34969,9 +36408,11 @@ index 0000000..3bf3089
 +            (self.deck, self.deck_vel) = (self.deck_to as f32, 0.0);
 +        }
 +
-+        let accel = -2.0 * OMEGA * self.vel - OMEGA * OMEGA * (self.scroll - self.target());
-+        self.vel += accel * dt;
-+        self.scroll += self.vel * dt;
++        for row in &mut self.rows {
++            let off = row.scroll - row.target();
++            row.vel += (-2.0 * OMEGA * row.vel - OMEGA * OMEGA * off) * dt;
++            row.scroll += row.vel * dt;
++        }
 +
 +        self.view = match self.view {
 +            View::Inserting(t) => {
@@ -35011,25 +36452,17 @@ index 0000000..3bf3089
 +        };
 +    }
 +
-+    /// The shelf is a ring: the way round to `index` that is nearest.
-+    fn target(&self) -> f32 {
-+        let n = self.count() as f32;
-+        if n == 0.0 {
-+            return self.scroll;
-+        }
-+        self.scroll + (self.index as f32 - self.scroll + n / 2.0).rem_euclid(n) - n / 2.0
-+    }
-+
-+    fn near(&self) -> Vec<usize> {
-+        let n = self.count();
++    /// What to have ready: a good way along the shelf in front, and what shows
++    /// of the ones above and below.
++    fn near(&self) -> Vec<Key> {
 +        let mut near = Vec::new();
-+        if n == 0 {
-+            return near;
-+        }
-+        for d in 0..=AHEAD {
-+            for i in [self.index + d, self.index + n * AHEAD - d] {
-+                if !near.contains(&(i % n)) {
-+                    near.push(i % n);
++        let at = self.at_or_cds();
++        for c in std::iter::once(at).chain(self.carousels.iter().copied()) {
++            let ahead = if c == at { AHEAD } else { 1 };
++            let row = self.row(c).filter(|_| self.carousels.contains(&c));
++            for i in row.map_or_else(Vec::new, |r| r.near(ahead)) {
++                if !near.contains(&(c, i)) {
++                    near.push((c, i));
 +                }
 +            }
 +        }
@@ -35043,23 +36476,22 @@ index 0000000..3bf3089
 +        while let Ok(made) = worker.made.try_recv() {
 +            self.arrived.push(made);
 +        }
-+        if self.discs.is_some() {
-+            let wanted = self.near();
-+            let here = |i: &usize| {
-+                let landed = |m: &Made| matches!(m, Made::Look(at, ..) if at == i);
-+                self.looks.contains_key(i) || self.arrived.iter().any(landed)
-+            };
-+            worker.look(wanted.into_iter().filter(|i| !here(i)).collect());
-+        }
++        let here = |key: &Key| {
++            let landed = |m: &Made| matches!(m, Made::Look(at, ..) if at == key);
++            self.looks.contains_key(key) || self.arrived.iter().any(landed)
++        };
++        let wanted = self.near().into_iter().filter(|key| !here(key));
++        worker.look(wanted.collect());
 +    }
 +
 +    fn place(&mut self, c: &mut Compositor) {
 +        for made in std::mem::take(&mut self.arrived) {
 +            match made {
-+                Made::Discs(discs) => {
-+                    self.index = self.index.min(discs.len().saturating_sub(1));
-+                    self.scroll = self.index as f32;
-+                    self.discs = Some(discs);
++                Made::Names(which, names) => {
++                    if let Some(row) = self.row_mut(which) {
++                        row.stand_at(row.index.min(names.len().saturating_sub(1)));
++                        row.names = Some(names);
++                    }
 +                }
 +                Made::Look(i, detail, faces) => {
 +                    let case = faces.each_ref().map(|f| upload(c, f));
@@ -35068,7 +36500,7 @@ index 0000000..3bf3089
 +                    }
 +                }
 +                Made::Print(i, faces) => {
-+                    if let Some(l) = self.loaded.as_mut().filter(|l| l.index == i) {
++                    if let Some(l) = self.loaded.as_mut().filter(|l| l.key == i) {
 +                        let new = faces.each_ref().map(|f| upload(c, f));
 +                        self.shed.extend(l.print.replace(new).into_iter().flatten());
 +                    }
@@ -35081,7 +36513,7 @@ index 0000000..3bf3089
 +            self.asked = None;
 +        }
 +        let near = self.near();
-+        let far: Vec<usize> = self
++        let far: Vec<Key> = self
 +            .looks
 +            .keys()
 +            .copied()
@@ -35108,9 +36540,10 @@ index 0000000..3bf3089
 +
 +    pub fn draw(&mut self, app: &App, c: &mut Compositor, out: &mut Vec<Draw>) {
 +        let canvas = app.canvas();
++        let playing = matches!(self.view, View::Playing(_));
++        self.pace.tick(playing && self.spin > 0.0);
 +        match self.view {
 +            View::Playing(t) => {
-+                self.pace.tick(self.spin > 0.0);
 +                self.draw_player(canvas, c, out);
 +                fade(canvas, 1.0 - t / FADE_S, out);
 +            }
@@ -35127,15 +36560,17 @@ index 0000000..3bf3089
 +        self.words.end_frame(c);
 +    }
 +
-+    fn title(&self, i: usize, disc: &Disc) -> String {
-+        self.looks
-+            .get(&i)
-+            .map_or_else(|| disc.name.clone(), |l| l.detail.caption())
++    fn title(&self, key: Key) -> String {
++        if let Some(look) = self.looks.get(&key) {
++            return look.detail.caption();
++        }
++        let names = self.row(key.0).and_then(|r| r.names.as_ref());
++        names.and_then(|n| n.get(key.1)).cloned().unwrap_or_default()
 +    }
 +
-+    fn heading(&self) -> String {
++    fn heading(&self, which: Carousel) -> String {
 +        let Some(l) = &self.loaded else {
-+            return "Music".into();
++            return label(which).into();
 +        };
 +        let song = l.detail.tracks.get(l.player.track());
 +        let song = song.map_or("", |t| t.title.as_str());
@@ -35168,19 +36603,20 @@ index 0000000..3bf3089
 +                continue;
 +            }
 +            let mut row = Vec::new();
-+            if at.rem_euclid(2.0) == 0.0 {
++            let which = self.shelf_at(at as i32);
++            if which == Carousel::Games {
 +                games = alpha;
 +                app.draw_shelf_row(&mut row);
 +            } else {
-+                self.draw_discs(c, canvas, dy, ink, &mut row);
++                self.draw_cds(which, c, canvas, dy, ink, &mut row);
 +            }
 +            let from = out.len();
 +            out.append(&mut row);
 +            shift(&mut out[from..], (off * DECK).round(), alpha);
-+            if at.rem_euclid(2.0) == 1.0 && app.shows_music_title() {
++            if which != Carousel::Games && app.shows_music_title() {
 +                let heading = match travel {
-+                    Some(_) => "Music".to_string(),
-+                    None => self.heading(),
++                    Some(_) => label(which).to_string(),
++                    None => self.heading(which),
 +                };
 +                let from = out.len();
 +                self.centred(c, &heading, 19, ink, canvas, 13.0, out);
@@ -35216,36 +36652,58 @@ index 0000000..3bf3089
 +        app.draw_shelf_footer(out);
 +    }
 +
-+    fn draw_discs(
++    #[allow(clippy::too_many_arguments)]
++    fn draw_cds(
 +        &mut self,
++        which: Carousel,
 +        c: &mut Compositor,
 +        canvas: Canvas,
 +        dy: f32,
 +        ink: [u8; 3],
 +        out: &mut Vec<Draw>,
 +    ) {
-+        match &self.discs {
-+            None => self.centred(c, "Looking for CDs", 19, ink, canvas, 210.0 + dy, out),
-+            Some(d) if d.is_empty() => {
-+                self.centred(c, "No CDs yet", 28, ink, canvas, 176.0 + dy, out);
-+                let how = "Give each album its own folder inside Music on the card.";
-+                self.centred(c, how, 17, ink, canvas, 218.0 + dy, out);
-+            }
-+            Some(discs) => {
-+                let caption = self.title(self.index, &discs[self.index]);
-+                self.draw_cases(canvas, dy, out);
-+                self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
-+            }
++        let Some(row) = self.row(which) else {
++            return;
++        };
++        let (index, count) = (row.index, row.count());
++        if row.names.is_none() {
++            let wait = match which {
++                Carousel::Cds => "Looking for CDs",
++                Carousel::Songs => "Looking through your songs",
++                _ => "Looking for playlists",
++            };
++            self.centred(c, wait, 19, ink, canvas, 210.0 + dy, out);
++        } else if count == 0 {
++            let (none, how) = match which {
++                Carousel::Cds => (
++                    "No CDs yet",
++                    "Give each album its own folder inside Music on the card.",
++                ),
++                Carousel::Songs => ("No songs yet", "Put some in the Music folder on the card."),
++                _ => (
++                    "No playlists yet",
++                    "Save them as .m3u8 files in Playlists on the card.",
++                ),
++            };
++            self.centred(c, none, 28, ink, canvas, 176.0 + dy, out);
++            self.centred(c, how, 17, ink, canvas, 218.0 + dy, out);
++        } else {
++            let caption = self.title((which, index));
++            self.draw_cases(which, canvas, dy, out);
++            self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
 +        }
 +    }
 +
-+    fn draw_cases(&self, canvas: Canvas, dy: f32, out: &mut Vec<Draw>) {
-+        let n = self.count() as i32;
-+        let mid = self.scroll.round() as i32;
++    fn draw_cases(&self, which: Carousel, canvas: Canvas, dy: f32, out: &mut Vec<Draw>) {
++        let Some(shelf) = self.row(which) else {
++            return;
++        };
++        let n = shelf.count() as i32;
++        let mid = shelf.scroll.round() as i32;
 +        let reach = (n - 1).min(NEAR as i32);
 +        // Furthest first, so the one in front is drawn over its neighbours.
 +        let mut row: Vec<(f32, usize)> = (mid - reach..=mid + reach)
-+            .map(|at| (at as f32 - self.scroll, at.rem_euclid(n) as usize))
++            .map(|at| (at as f32 - shelf.scroll, at.rem_euclid(n) as usize))
 +            .collect();
 +        row.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
 +        // Two discs are each other's neighbour on both sides; show each once.
@@ -35274,7 +36732,7 @@ index 0000000..3bf3089
 +                continue;
 +            }
 +            let y = (foot - h).round();
-+            out.push(match self.looks.get(&i) {
++            out.push(match self.looks.get(&(which, i)) {
 +                Some(look) => Draw::Tex {
 +                    x,
 +                    y,
@@ -35335,7 +36793,12 @@ index 0000000..3bf3089
 +        if let Some(line) = self.words.line(c, title, 28, WHITE, None) {
 +            out.push(marquee(line, x, 28.0, room, self.marquee.1));
 +        }
-+        for (text, y) in [(&l.detail.artist, 68.0), (&l.detail.title, 94.0)] {
++        let under = match song.filter(|_| l.detail.mix) {
++            Some(t) if t.artist.is_empty() => [&t.by, &t.album],
++            Some(t) => [&t.artist, &t.album],
++            None => [&l.detail.artist, &l.detail.title],
++        };
++        for (text, y) in under.into_iter().zip([68.0, 94.0]) {
 +            if let Some(line) = self.words.line(c, text, 17, SOFT, Some(room)) {
 +                out.push(tex(line, x, y));
 +            }
@@ -35485,6 +36948,15 @@ index 0000000..3bf3089
 +    }
 +}
 +
++fn label(which: Carousel) -> &'static str {
++    match which {
++        Carousel::Games => "Games",
++        Carousel::Cds => "CDs",
++        Carousel::Songs => "Songs",
++        Carousel::Playlists => "Playlists",
++    }
++}
++
 +fn upload(c: &mut Compositor, f: &Face) -> TexId {
 +    c.create_texture(f.w, f.h, &f.rgba)
 +}
@@ -35551,10 +37023,10 @@ index 0000000..3bf3089
 +
 +#[derive(Default)]
 +struct Queue {
-+    looks: Vec<usize>,
-+    prints: Vec<(usize, Arc<Cover>)>,
++    looks: Vec<Key>,
++    prints: Vec<(Key, Arc<Cover>)>,
 +    /// What is being built now, so it is not asked for again meanwhile.
-+    busy: Option<usize>,
++    busy: Option<Key>,
 +    closed: bool,
 +}
 +
@@ -35586,14 +37058,14 @@ index 0000000..3bf3089
 +    }
 +
 +    /// Replaces what was wanted before: a case scrolled past is not owed one.
-+    fn look(&self, wanted: Vec<usize>) {
++    fn look(&self, wanted: Vec<Key>) {
 +        let mut q = locked(&self.queue.0);
 +        let busy = q.busy;
 +        q.looks = wanted.into_iter().filter(|i| Some(*i) != busy).collect();
 +        self.queue.1.notify_one();
 +    }
 +
-+    fn print(&self, i: usize, cover: Arc<Cover>) {
++    fn print(&self, i: Key, cover: Arc<Cover>) {
 +        locked(&self.queue.0).prints.push((i, cover));
 +        self.queue.1.notify_one();
 +    }
@@ -35616,11 +37088,18 @@ index 0000000..3bf3089
 +        libc::setpriority(0, 0, 5);
 +    }
 +    let discs = library::scan(root);
++    // Loose songs last, so a CD's number is its place on the shelf.
++    let (mut discs, loose): (Vec<Disc>, Vec<Disc>) = discs.into_iter().partition(|d| !d.loose);
 +    eprintln!("slot: music: {} CDs", discs.len());
-+    if tx.send(Made::Discs(discs.clone())).is_err() {
++    let names = discs.iter().map(|d| d.name.clone()).collect();
++    if tx.send(Made::Names(Carousel::Cds, names)).is_err() {
 +        return;
 +    }
++    discs.extend(loose);
 +    cache::prune(root, &discs);
++    let mut index = Index::default();
++    let mut read = 0;
++    let mut sorted = false;
 +    let (lock, wake) = shared;
 +    let stop = || locked(lock).closed;
 +    loop {
@@ -35638,6 +37117,9 @@ index 0000000..3bf3089
 +                    q.busy = Some(i);
 +                    break Job::Look(i);
 +                }
++                if !sorted {
++                    break Job::Index;
++                }
 +                q = wake.wait(q).unwrap_or_else(|e| e.into_inner());
 +            }
 +        };
@@ -35646,16 +37128,39 @@ index 0000000..3bf3089
 +                let faces = [cover.print(SIDE), rings(SIDE), cover.disc(SMALL_DISC)];
 +                Made::Print(i, Box::new(faces))
 +            }
-+            Job::Look(i) => {
-+                let Some(disc) = discs.get(i) else {
++            Job::Index => {
++                if let Some(disc) = discs.get(read) {
++                    let Some(tracks) = library::tracks(root, disc, &stop) else {
++                        return;
++                    };
++                    index.add(read, tracks);
++                    read += 1;
++                    continue;
++                }
++                index.sort(root);
++                sorted = true;
++                let songs = Made::Names(Carousel::Songs, index.artists());
++                if tx.send(songs).is_err() {
++                    return;
++                }
++                Made::Names(Carousel::Playlists, index.playlists())
++            }
++            Job::Look(key) => {
++                let (shelf, i) = key;
++                let detail = match shelf {
++                    Carousel::Songs => index.artist(root, &discs, i),
++                    Carousel::Playlists => index.playlist(root, &discs, i),
++                    _ => discs.get(i).and_then(|d| library::detail(root, d, &stop)),
++                };
++                if stop() {
++                    return;
++                }
++                let Some(detail) = detail else {
 +                    locked(lock).busy = None;
 +                    continue;
 +                };
-+                let Some(detail) = library::detail(root, disc, &stop) else {
-+                    return;
-+                };
 +                let faces = [1.0, SIDE_SCALE].map(|k| detail.cover.case(k));
-+                Made::Look(i, detail, Box::new(faces))
++                Made::Look(key, detail, Box::new(faces))
 +            }
 +        };
 +        if tx.send(made).is_err() {
@@ -35695,10 +37200,10 @@ index 0000000..3bf3089
 +}
 diff --git a/crates/slot/src/music/player.rs b/crates/slot/src/music/player.rs
 new file mode 100644
-index 0000000..634ca9a
+index 0000000..77b55b4
 --- /dev/null
 +++ b/crates/slot/src/music/player.rs
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,548 @@
 +//! Plays a disc into slot's own audio ring.
 +//!
 +//! Two threads: one reads and decodes about a second and a half ahead, so a
@@ -35724,9 +37229,15 @@ index 0000000..634ca9a
 +
 +const CHUNK: usize = 1024;
 +const AHEAD: usize = 72;
++/// With the screen off it decodes eight seconds at a go and then leaves the CPU
++/// and the card alone until under two are left.
++const DEEP: usize = 400;
++const LOW: usize = 90;
 +const PIECE: usize = 512;
 +const NAP: Duration = Duration::from_millis(5);
 +const IDLE_NAP: Duration = Duration::from_millis(20);
++const DARK_NAP: Duration = Duration::from_millis(40);
++const DARK_IDLE_NAP: Duration = Duration::from_millis(200);
 +
 +#[derive(Copy, Clone)]
 +struct Place {
@@ -35747,6 +37258,13 @@ index 0000000..634ca9a
 +    track: AtomicUsize,
 +    ms: AtomicU32,
 +    failed: AtomicBool,
++    /// The screen is off.
++    dark: AtomicBool,
++    /// Chunks decoded and not yet taken.
++    queued: AtomicUsize,
++    /// The reader has nothing more to read.
++    resting: AtomicBool,
++    starved: AtomicU32,
 +}
 +
 +impl Shared {
@@ -35765,6 +37283,24 @@ index 0000000..634ca9a
 +
 +    fn stopping(&self) -> bool {
 +        self.stop.load(Ordering::Acquire)
++    }
++
++    fn dark(&self) -> bool {
++        self.dark.load(Ordering::Acquire)
++    }
++
++    fn nap(&self) -> Duration {
++        match self.dark() {
++            true => DARK_NAP,
++            false => NAP,
++        }
++    }
++
++    fn idle_nap(&self) -> Duration {
++        match self.dark() {
++            true => DARK_IDLE_NAP,
++            false => IDLE_NAP,
++        }
 +    }
 +
 +    fn stale(&self, take: u32) -> bool {
@@ -35795,7 +37331,7 @@ index 0000000..634ca9a
 +            0 => OUTPUT_HZ,
 +            hz => hz,
 +        };
-+        let (tx, rx) = sync_channel(AHEAD);
++        let (tx, rx) = sync_channel(DEEP + AHEAD);
 +        let tracks = songs.len();
 +        let (a, b) = (shared.clone(), shared.clone());
 +        let threads = [
@@ -35839,6 +37375,15 @@ index 0000000..634ca9a
 +
 +    pub fn pause(&self, paused: bool) {
 +        self.shared.paused.store(paused, Ordering::Release);
++    }
++
++    pub fn set_dark(&self, dark: bool) {
++        self.shared.dark.store(dark, Ordering::Release);
++    }
++
++    /// How often the sound has run out with more still to come.
++    pub fn starved(&self) -> u32 {
++        self.shared.starved.load(Ordering::Acquire)
 +    }
 +
 +    pub fn set_volume(&self, volume: u8) {
@@ -35944,6 +37489,8 @@ index 0000000..634ca9a
 +    pending: Vec<i16>,
 +    bad: usize,
 +    resting: bool,
++    /// Far enough ahead, until the queue has run down.
++    full: bool,
 +}
 +
 +impl Reader {
@@ -35964,6 +37511,7 @@ index 0000000..634ca9a
 +            pending: Vec::new(),
 +            bad: 0,
 +            resting: true,
++            full: false,
 +        }
 +    }
 +
@@ -35974,8 +37522,9 @@ index 0000000..634ca9a
 +            if let Some(to) = jump {
 +                self.jump(to);
 +            }
-+            if self.resting {
-+                std::thread::sleep(IDLE_NAP);
++            self.shared.resting.store(self.resting, Ordering::Release);
++            if self.resting || self.far_enough() {
++                std::thread::sleep(self.shared.idle_nap());
 +                continue;
 +            }
 +            if self.song.is_none() && !self.open() {
@@ -36000,6 +37549,16 @@ index 0000000..634ca9a
 +                return;
 +            }
 +        }
++    }
++
++    fn far_enough(&mut self) -> bool {
++        let (most, least) = match self.shared.dark() {
++            true => (DEEP, LOW),
++            false => (AHEAD, AHEAD - 1),
++        };
++        let queued = self.shared.queued.load(Ordering::Acquire);
++        self.full = queued >= most || (self.full && queued > least);
++        self.full
 +    }
 +
 +    fn jump(&mut self, to: Place) {
@@ -36086,6 +37645,7 @@ index 0000000..634ca9a
 +            let sound = self.pending[sent..end].to_vec();
 +            self.made += (sound.len() / 2) as u64;
 +            sent = end;
++            self.shared.queued.fetch_add(1, Ordering::AcqRel);
 +            if self.tx.send(Msg::Sound(place, sound)).is_err() {
 +                return false;
 +            }
@@ -36103,13 +37663,22 @@ index 0000000..634ca9a
 +    }
 +    let mut gain = 0.0;
 +    while !shared.stopping() {
-+        match rx.recv_timeout(IDLE_NAP) {
-+            Ok(Msg::Sound(place, mut sound)) => play(shared, ring, place, &mut sound, &mut gain),
++        match rx.recv_timeout(shared.idle_nap()) {
++            Ok(Msg::Sound(place, mut sound)) => {
++                shared.queued.fetch_sub(1, Ordering::AcqRel);
++                play(shared, ring, place, &mut sound, &mut gain);
++            }
 +            Ok(Msg::End(take)) if !shared.stale(take) => {
 +                shared.paused.store(true, Ordering::Release);
 +                shared.go(0, 0);
 +            }
-+            Ok(Msg::End(_)) | Err(RecvTimeoutError::Timeout) => {}
++            Ok(Msg::End(_)) => {}
++            Err(RecvTimeoutError::Timeout) => {
++                let waiting = [&shared.paused, &shared.resting, &shared.failed];
++                if !waiting.iter().any(|w| w.load(Ordering::Acquire)) {
++                    shared.starved.fetch_add(1, Ordering::AcqRel);
++                }
++            }
 +            Err(RecvTimeoutError::Disconnected) => break,
 +        }
 +    }
@@ -36136,14 +37705,14 @@ index 0000000..634ca9a
 +            if shared.paused.load(Ordering::Acquire) && *gain == 0.0 {
 +                // An empty ring is meant here, not a fault to recover from.
 +                ring.set_idle(true);
-+                std::thread::sleep(IDLE_NAP);
++                std::thread::sleep(shared.idle_nap());
 +                continue;
 +            }
 +            let room = ring.capacity_frames().saturating_sub(ring.queued_frames());
 +            if room >= piece.len() / 2 && ring.capacity_frames() > 0 {
 +                break;
 +            }
-+            std::thread::sleep(NAP);
++            std::thread::sleep(shared.nap());
 +        }
 +        ring.set_idle(false);
 +        let to = match shared.paused.load(Ordering::Acquire) {
@@ -36347,8 +37916,119 @@ index 0000000..f8ebf43
 +        assert!(ink("illinois") > 0);
 +    }
 +}
+diff --git a/crates/slot/src/rest.rs b/crates/slot/src/rest.rs
+new file mode 100644
+index 0000000..d9f24cc
+--- /dev/null
++++ b/crates/slot/src/rest.rs
+@@ -0,0 +1,105 @@
++//! What the device does with the screen off: as little as it can.
++//!
++//! The loop otherwise draws a black frame sixty times a second for nobody, with
++//! the panel showing it behind a dark backlight. Once every page is black this
++//! stops drawing, turns the panel off, slows the CPU and looks in a few times a
++//! second, sooner for a button. Music plays on from its own threads.
++
++use std::time::{Duration, Instant};
++
++use crate::frontend::Frontend;
++
++/// Enough to leave every page of the framebuffer black.
++const BLACK_FRAMES: u32 = 4;
++
++/// How long to wait for a button before looking round.
++pub const LOOK: Duration = Duration::from_millis(200);
++
++#[derive(Default)]
++pub struct Rest {
++    frames: u32,
++    began: Option<Began>,
++}
++
++struct Began {
++    at: Instant,
++    cpu: Duration,
++    battery: Option<u8>,
++    playing: bool,
++    starved: u32,
++    full_speed: bool,
++}
++
++impl Rest {
++    /// Whether this frame need not be drawn.
++    pub fn resting(&mut self, f: &mut Frontend) -> bool {
++        if !f.screen_off() {
++            self.frames = 0;
++            if let Some(b) = self.began.take() {
++                b.report(f);
++            }
++            return false;
++        }
++        if self.frames < BLACK_FRAMES {
++            self.frames += 1;
++            return false;
++        }
++        let starved = f.music().starved();
++        let battery = f.app().battery_left();
++        let b = self.began.get_or_insert_with(|| {
++            f.app_mut().rest();
++            Began {
++                at: Instant::now(),
++                cpu: cpu_time(),
++                battery,
++                playing: f.music().playing(),
++                starved,
++                full_speed: false,
++            }
++        });
++        if starved > b.starved && !b.full_speed {
++            b.full_speed = true;
++            f.app_mut().quicken();
++        }
++        true
++    }
++}
++
++impl Began {
++    fn report(&self, f: &Frontend) {
++        let secs = self.at.elapsed().as_secs_f32();
++        let cpu = cpu_time().saturating_sub(self.cpu).as_secs_f32();
++        let percent = |b: Option<u8>| b.map_or_else(|| "?".into(), |b| format!("{b}%"));
++        eprintln!(
++            "slot: rest: {secs:.0} s, {}, {:.1}% of one core, battery {} to {}{}",
++            if self.playing { "playing" } else { "quiet" },
++            cpu * 100.0 / secs.max(0.001),
++            percent(self.battery),
++            percent(f.app().battery_left()),
++            if self.full_speed {
++                ", at full speed because the sound ran out"
++            } else {
++                ""
++            },
++        );
++    }
++}
++
++/// What every thread of this process has used.
++fn cpu_time() -> Duration {
++    #[cfg(target_os = "linux")]
++    {
++        // SAFETY: getrusage fills the zeroed struct it is given.
++        let used = unsafe {
++            let mut used: libc::rusage = std::mem::zeroed();
++            libc::getrusage(libc::RUSAGE_SELF, &mut used);
++            used
++        };
++        [used.ru_utime, used.ru_stime]
++            .iter()
++            .map(|t| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000))
++            .sum()
++    }
++    #[cfg(not(target_os = "linux"))]
++    Duration::ZERO
++}
 diff --git a/crates/slot/src/session.rs b/crates/slot/src/session.rs
-index 03e192f..9a16969 100644
+index 03e192f..77f545d 100644
 --- a/crates/slot/src/session.rs
 +++ b/crates/slot/src/session.rs
 @@ -16,6 +16,7 @@ use crate::core::{open_core, Opened};
@@ -36453,13 +38133,16 @@ index 03e192f..9a16969 100644
          if let Some(sfx) = self.app.take_sfx() {
              self.play_sfx(sfx);
          }
-@@ -352,6 +396,26 @@ impl Session {
+@@ -352,6 +396,30 @@ impl Session {
          self.prefetch.browse(self.app.browsed_rom(), now);
      }
  
 +    /// Before `sync_core`: a core must not be opened until the music has let go
 +    /// of the ring and of its memory.
 +    fn sync_music(&mut self, dt: f32) {
++        let dark = self.screen_off();
++        self.sink.ring().set_relaxed(dark && !self.has_core());
++        self.music.set_dark(dark);
 +        if !self.app.no_game() {
 +            return self.music.release();
 +        }
@@ -36468,6 +38151,7 @@ index 03e192f..9a16969 100644
 +        }
 +        self.music.set_volume(self.app.output_volume());
 +        self.music.set_scroll_sound(self.app.scroll_sound());
++        self.music.set_carousels(self.app.carousels());
 +        self.music.update(dt, self.app.now());
 +        if self.music.playing() {
 +            self.app.hold_doze();
@@ -36480,6 +38164,17 @@ index 03e192f..9a16969 100644
      fn sync_rumble(&mut self) {
          let asked = match &self.emu {
              Some(emu) if self.playing() && self.app.rumble_enabled() => emu.rumble().strength(),
+@@ -434,6 +502,10 @@ impl Session {
+             || self.app.shutting_down()
+     }
+ 
++    pub fn screen_off(&self) -> bool {
++        self.dozing() && !self.app.shutting_down() && !self.app.link_active()
++    }
++
+     fn dozing(&self) -> bool {
+         matches!(self.app.phase(), Phase::Doze { .. })
+     }
 diff --git a/crates/slot/tests/kept_time.rs b/crates/slot/tests/kept_time.rs
 new file mode 100644
 index 0000000..6437175
@@ -36559,10 +38254,10 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..7187bd8
+index 0000000..d2e4d01
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,839 @@
+@@ -0,0 +1,1044 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -36583,10 +38278,11 @@ index 0000000..7187bd8
 +use slot::audio::{AudioSink, Sfx, StubSink};
 +use slot::frontend::Frontend;
 +use slot::music::View;
++use slot::rest::Rest;
 +use slot_gfx::{out_h, out_w, set_panel_size, Compositor, GfxError, Surface};
 +use slot_input::{Btn, InputSource, Millis, RawEvent};
 +use slot_power::SimPlatform;
-+use slot_store::ScrollSound;
++use slot_store::{Carousel, ScrollSound};
 +use slot_ui::QuickRow;
 +use tempfile::TempDir;
 +
@@ -36647,7 +38343,7 @@ index 0000000..7187bd8
 +}
 +
 +fn rig(music: bool) -> Option<Rig> {
-+    let songs = PathBuf::from(std::env::var_os("SLOT_TEST_MUSIC")?).join("Music");
++    let card = PathBuf::from(std::env::var_os("SLOT_TEST_MUSIC")?);
 +    let panel = std::env::var("SLOT_TEST_PANEL").unwrap_or_default();
 +    match panel.split_once('x') {
 +        Some((w, h)) => set_panel_size(w.parse().expect("w"), h.parse().expect("h")),
@@ -36657,7 +38353,9 @@ index 0000000..7187bd8
 +    let root = common::tmp_root_with_carts(&["Emerald", "Golden Sun"]);
 +    common::clocked(root.path());
 +    if music {
-+        copy(&songs, &root.path().join("Music"));
++        for dir in ["Music", "Playlists"] {
++            copy(&card.join(dir), &root.path().join(dir));
++        }
 +    }
 +    let mut sink = StubSink::new();
 +    sink.open(HZ as u32).expect("open");
@@ -36698,6 +38396,25 @@ index 0000000..7187bd8
 +            let heard = self.sink.device_read(HZ / 60);
 +            self.heard.extend(heard);
 +            std::thread::sleep(Duration::from_millis(3));
++        }
++    }
++
++    /// As the codec listens with the screen off: in real time, 60 ms at once,
++    /// with the loop looking in every 180.
++    fn listen(&mut self, secs: f32) {
++        // `run` has just emptied the ring faster than anything would.
++        std::thread::sleep(Duration::from_millis(250));
++        self.sink.device_read(HZ / 100);
++        let started = Instant::now();
++        for pass in 0..(secs / 0.06).round() as u64 {
++            let due = started + Duration::from_millis(60 * pass);
++            std::thread::sleep(due.saturating_duration_since(Instant::now()));
++            if pass % 3 == 0 {
++                self.now += 180.0;
++                self.f.advance_at(&mut self.keys, self.now as Millis, 0.05);
++            }
++            let heard = self.sink.device_read(HZ * 60 / 1000);
++            self.heard.extend(heard);
 +        }
 +    }
 +
@@ -36754,6 +38471,28 @@ index 0000000..7187bd8
 +    fn deck(&mut self, b: Btn) {
 +        self.press(b);
 +        self.run(0.8);
++    }
++
++    fn carousel(&self) -> Carousel {
++        self.f.music().carousel()
++    }
++
++    /// To a row on the Carousels page, from any shelf.
++    fn carousel_row(&mut self, row: QuickRow) {
++        self.press(Btn::Menu);
++        self.run(0.6);
++        for to in [QuickRow::Carousels, row] {
++            for _ in 0..8 {
++                if self.f.app().quick_menu() == Some(to) {
++                    break;
++                }
++                self.press(Btn::Down);
++            }
++            assert_eq!(self.f.app().quick_menu(), Some(to));
++            if to == QuickRow::Carousels {
++                self.press(Btn::A);
++            }
++        }
 +    }
 +
 +    /// Picks out the song one over and plays it.
@@ -37145,7 +38884,7 @@ index 0000000..7187bd8
 +    let Some(mut r) = rig(true) else { return };
 +    r.play("Three Tones");
 +    r.press(Btn::B);
-+    r.deck(Btn::Down);
++    r.deck(Btn::Up);
 +    assert_eq!(r.view(), View::Closed);
 +    assert!(r.f.music().playing(), "closing the shelf does not stop it");
 +    r.press(Btn::A);
@@ -37198,7 +38937,7 @@ index 0000000..7187bd8
 +    let Some(mut r) = rig(true) else { return };
 +    r.play("Three Tones");
 +    r.press(Btn::Power);
-+    r.run(0.3);
++    r.listen(0.5);
 +    assert!(matches!(r.f.app().phase(), Phase::Doze { .. }));
 +    assert!(r.f.music().playing(), "the screen is off, not the music");
 +    assert!(near(r.pitch(0.2), 330.0));
@@ -37233,23 +38972,29 @@ index 0000000..7187bd8
 +    let game = r.f.app().selected_stem().map(str::to_string);
 +    r.press(Btn::X);
 +    assert_eq!(r.view(), View::Closed, "X is not the way in any more");
-+    for (b, view) in [
-+        (Btn::Down, View::Shelf),
-+        (Btn::Down, View::Closed),
-+        (Btn::Up, View::Shelf),
-+        (Btn::Up, View::Closed),
++    for (b, at) in [
++        (Btn::Down, Carousel::Cds),
++        (Btn::Down, Carousel::Songs),
++        (Btn::Down, Carousel::Playlists),
++        (Btn::Down, Carousel::Games),
++        (Btn::Up, Carousel::Playlists),
++        (Btn::Up, Carousel::Songs),
++        (Btn::Up, Carousel::Cds),
++        (Btn::Up, Carousel::Games),
 +    ] {
 +        r.keys.0.push_back(vec![RawEvent::Down(b)]);
 +        r.keys.0.push_back(vec![RawEvent::Up(b)]);
 +        for i in 0..12 {
 +            r.run(DT);
 +            if i % 3 == 2 {
-+                r.shot(&format!("21 {b:?} to {view:?} {i:02}"));
++                r.shot(&format!("21 {b:?} to {at:?} {i:02}"));
 +            }
 +        }
-+        assert_eq!(r.view(), view);
++        assert_eq!(r.carousel(), at);
 +        r.run(1.0);
-+        assert_eq!(r.f.music().drawn(), view == View::Shelf, "it comes to rest");
++        let games = at == Carousel::Games;
++        assert_eq!(r.f.music().drawn(), !games, "it comes to rest");
++        assert_eq!(r.view() == View::Closed, games);
 +    }
 +    assert_eq!(
 +        r.f.app().selected_stem().map(str::to_string),
@@ -37401,6 +39146,161 @@ index 0000000..7187bd8
 +    r.press(Btn::B);
 +    r.run(0.5);
 +    r.shot("29 Japanese disc");
++}
++
++#[test]
++fn every_song_is_together_and_by_artist() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.deck(Btn::Down);
++    r.deck(Btn::Down);
++    r.settle();
++    assert_eq!(r.carousel(), Carousel::Songs);
++    assert!(r.f.music().titles()[0].starts_with("All Songs"));
++    r.shot("30 songs");
++    r.press(Btn::A);
++    r.settle();
++    r.run(1.5);
++    assert!(matches!(r.view(), View::Playing(_)), "{:?}", r.view());
++    r.shot("31 all songs");
++    r.press(Btn::B);
++    r.run(0.4);
++
++    // One with nothing but a loose song, which has its art inside it.
++    r.play("Solo Act");
++    assert!(near(r.pitch(0.4), 770.0), "{} Hz", r.pitch(0.4));
++    r.shot("32 a single");
++    r.press(Btn::B);
++    r.find("The Oscillators");
++    r.shot("33 an artist");
++    r.press(Btn::A);
++    r.settle();
++    r.run(1.2);
++    r.shot("34 an artist playing");
++
++    // Ejected from another shelf, it goes back to its own.
++    r.press(Btn::B);
++    r.deck(Btn::Up);
++    assert_eq!(r.carousel(), Carousel::Cds);
++    r.hold(Btn::Menu, 1.3);
++    r.run(1.0);
++    assert_eq!(r.carousel(), Carousel::Songs);
++    assert!(r.f.music().titles()[r.f.music().index()].contains("The Oscillators"));
++    // A loose song is not a CD.
++    r.deck(Btn::Up);
++    r.settle();
++    let cds = r.f.music().titles();
++    assert!(!cds.iter().any(|t| t.contains("Music")), "{cds:?}");
++}
++
++#[test]
++fn a_playlist_plays_its_songs_in_its_order() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.deck(Btn::Up);
++    r.settle();
++    assert_eq!(r.carousel(), Carousel::Playlists);
++    assert_eq!(r.f.music().titles(), ["夜のドライブ", "Written on a PC"]);
++    r.shot("35 playlists");
++    r.play("夜のドライブ");
++    for (i, pitch) in [550.0, 330.0, 770.0].into_iter().enumerate() {
++        r.run(0.4);
++        assert_eq!(r.track(), i);
++        assert!(near(r.pitch(0.3), pitch), "{i}: {} Hz", r.pitch(0.3));
++        r.shot(&format!("36 playlist {i}"));
++        r.choose(Btn::Right);
++    }
++    r.press(Btn::B);
++    r.play("Written on a PC");
++    assert!(near(r.pitch(0.4), 440.0), "{} Hz", r.pitch(0.4));
++}
++
++#[test]
++fn a_carousel_can_be_turned_off() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.settle();
++    r.carousel_row(QuickRow::CarouselSongs);
++    r.shot("37 carousels setting");
++    r.press(Btn::Right);
++    r.press(Btn::B);
++    r.press(Btn::B);
++    r.run(0.3);
++    for at in [Carousel::Cds, Carousel::Playlists, Carousel::Games] {
++        r.deck(Btn::Down);
++        assert_eq!(r.carousel(), at);
++    }
++
++    // Without the games it opens on the CDs, next time as well.
++    r.carousel_row(QuickRow::CarouselGames);
++    r.press(Btn::Right);
++    r.press(Btn::B);
++    r.press(Btn::B);
++    r.run(0.3);
++    assert_eq!((r.carousel(), r.view()), (Carousel::Cds, View::Shelf));
++    let mut f = Frontend::boot_with(
++        Box::new(SimPlatform::at(r.root.path().to_path_buf())),
++        Box::new(r.sink.clone()),
++    );
++    f.upload_faces(&mut r.c);
++    r.f = f;
++    r.settle();
++    assert_eq!((r.carousel(), r.view()), (Carousel::Cds, View::Shelf));
++    r.shot("38 no games");
++
++    // What is playing goes with its shelf, and the last shelf stays.
++    r.play("Three Tones");
++    r.press(Btn::B);
++    r.carousel_row(QuickRow::CarouselCds);
++    r.press(Btn::Right);
++    r.run(0.3);
++    assert!(r.f.music().position().is_none());
++    assert_eq!(r.carousel(), Carousel::Playlists);
++    r.press(Btn::Down);
++    r.press(Btn::Down);
++    assert_eq!(r.f.app().quick_menu(), Some(QuickRow::CarouselPlaylists));
++    r.press(Btn::Right);
++    assert_eq!(r.f.app().carousels(), [Carousel::Playlists]);
++    r.press(Btn::B);
++    r.press(Btn::B);
++    r.run(0.3);
++    r.deck(Btn::Down);
++    assert_eq!(r.carousel(), Carousel::Playlists, "and there is nowhere to go");
++}
++
++#[test]
++fn with_the_screen_off_it_plays_on_without_drawing() {
++    let _one = lock();
++    let Some(mut r) = rig(true) else { return };
++    r.play("Long FLAC");
++    let mut rest = Rest::default();
++    assert!(!rest.resting(&mut r.f), "not with the screen on");
++    r.press(Btn::Power);
++    r.run(0.2);
++    assert!(r.f.screen_off());
++    let drawn = (0..20).take_while(|_| !rest.resting(&mut r.f)).count();
++    assert!((3..20).contains(&drawn), "{drawn} black frames");
++
++    r.listen(0.3);
++    let (from, dry) = (r.ms(), r.f.music().starved());
++    r.heard.clear();
++    r.listen(4.8);
++    let gone = r.ms() - from;
++    assert!((4_500..5_200).contains(&gone), "4.8 s took {gone} ms");
++    assert_eq!(r.f.music().starved(), dry, "the sound ran out");
++    assert!(rest.resting(&mut r.f), "and nothing woke it");
++    assert!(near(r.pitch(4.0), 330.0), "{} Hz", r.pitch(4.0));
++    let silent = r.heard.chunks_exact(2 * HZ / 100);
++    let silent = silent.filter(|c| c.iter().all(|s| *s == 0)).count();
++    assert_eq!(silent, 0, "gaps of 10 ms");
++
++    r.press(Btn::Power);
++    r.run(0.3);
++    assert!(!rest.resting(&mut r.f));
++    assert!(matches!(r.view(), View::Playing(_)), "back where it was");
++    r.press(Btn::A);
++    r.run(0.5);
++    assert!(r.quiet(0.2), "and pauses as quickly as ever");
 +}
 diff --git a/licenses/noto-sans-jp-OFL-1.1.txt b/licenses/noto-sans-jp-OFL-1.1.txt
 new file mode 100644

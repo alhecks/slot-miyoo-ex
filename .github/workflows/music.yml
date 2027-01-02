@@ -45,7 +45,7 @@ jobs:
         run: |
           set -eu
           cargo clippy -p slot $FEATURES --lib --test music > ../../clippy.txt 2>&1 || { tail -60 ../../clippy.txt; exit 1; }
-          if grep -A14 -B6 -E -- '--> crates/slot/(src/music|src/kept_time|tests/music)' ../../clippy.txt; then exit 1; fi
+          if grep -A14 -B6 -E -- '--> crates/slot/(src/music|src/kept_time|src/rest|tests/music)' ../../clippy.txt; then exit 1; fi
 
   music:
     runs-on: ubuntu-latest
@@ -66,7 +66,7 @@ jobs:
           cd upstream/slot
           git add -A
           cargo fmt --all
-          git diff -- crates/slot/src/music crates/slot/src/kept_time.rs crates/slot/tests/kept_time.rs crates/slot-power crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs crates/slot/src/audio/sfx.rs crates/slot-ui crates/slot-store crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
+          git diff -- crates/slot/src/music crates/slot/src/kept_time.rs crates/slot/src/rest.rs crates/slot/src/device_app.rs crates/slot/src/input/device.rs crates/slot/src/audio crates/slot/tests/kept_time.rs crates/slot-power crates/slot/tests/music.rs crates/slot/src/session.rs crates/slot/src/frontend.rs crates/slot/src/app.rs  crates/slot-ui crates/slot-store crates/slot-gfx/src/soft/raster.rs > ../../shots/fmt.patch
       - name: Test
         working-directory: upstream/slot
         run: |
@@ -76,6 +76,7 @@ jobs:
           ok=0
           $test -p slot --lib music:: || ok=1
           cargo test --release -p slot-gfx --no-default-features --features software --lib || ok=1
+          cargo test --release -p slot-power --lib || ok=1
           $test -p slot --test music -- --nocapture || ok=1
           SLOT_TEST_PANEL=752x560 $test -p slot --test music || ok=1
           cp Cargo.lock ../../shots/

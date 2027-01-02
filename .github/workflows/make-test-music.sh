@@ -80,4 +80,24 @@ mkdir -p "$m/Scratched"
 head -c 200000 /dev/urandom >"$m/Scratched/01 Nothing.flac"
 printf 'not a picture' >"$m/Scratched/cover.jpg"
 
-find "$m" -type f | sort
+# Songs by themselves: one in Music, with its art inside, and one in Singles.
+art "$tmp/solo.jpg" 600x600 0x14213d 0xfca311
+song "$tmp/solo.mp3" 770 20 "On My Own" 1 "On My Own" "Solo Act" -b:a 192k
+ffmpeg -v error -y -i "$tmp/solo.mp3" -i "$tmp/solo.jpg" -map 0:a -map 1:v -c copy \
+	-id3v2_version 3 -disposition:v attached_pic "$m/Solo Act - On My Own.mp3"
+song "$m/Singles/Guest.flac" 440 5 "Guest Spot" 1 "" "The Oscillators feat. Solo Act" -sample_fmt s16
+
+p="$out/Playlists"
+mkdir -p "$p"
+cat >"$p/b.m3u8" <<'LIST'
+#EXTM3U
+#PLAYLIST:夜のドライブ
+../Music/Three Tones/c.mp3
+../Music/Long/One/1.flac
+../Music/Not On The Card/1.flac
+../Music/Solo Act - On My Own.mp3
+LIST
+art "$p/b.png" 500x500 0x10002b 0xe0aaff
+printf 'E:\\Music\\three tones\\B.FLAC\r\nE:\\Music\\Come On\\01.flac\r\n' >"$p/Written on a PC.m3u"
+
+find "$out" -type f | sort
