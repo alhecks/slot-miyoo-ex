@@ -39305,6 +39305,26 @@ index 0000000..d2e4d01
 +    r.run(0.5);
 +    assert!(r.quiet(0.2), "and pauses as quickly as ever");
 +}
+diff --git a/crates/slot/tests/quick_menu.rs b/crates/slot/tests/quick_menu.rs
+index af33030..58d9720 100644
+--- a/crates/slot/tests/quick_menu.rs
++++ b/crates/slot/tests/quick_menu.rs
+@@ -230,6 +230,7 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
+     );
+     for want in [
+         QuickRow::General,
++        QuickRow::Carousels,
+         QuickRow::Screen,
+         QuickRow::Game,
+         QuickRow::Controls,
+@@ -768,6 +769,7 @@ fn the_carousel_menu_keeps_the_empty_footer_where_the_shelf_left_it() {
+     assert!(!drawn(&open, 403), "Resume is on the carousel menu");
+     press(&mut a, Btn::Down);
+     press(&mut a, Btn::Down);
++    press(&mut a, Btn::Down);
+     press(&mut a, Btn::A);
+     assert_eq!(a.quick_menu(), Some(QuickRow::FastForward));
+     for _ in 0..30 {
 diff --git a/licenses/noto-sans-jp-OFL-1.1.txt b/licenses/noto-sans-jp-OFL-1.1.txt
 new file mode 100644
 index 0000000..9394b5d
