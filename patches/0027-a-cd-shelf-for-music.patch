@@ -35483,7 +35483,7 @@ index 0000000..3f9b2ac
 +}
 diff --git a/crates/slot/src/music/frames.rs b/crates/slot/src/music/frames.rs
 new file mode 100644
-index 0000000..d3aed62
+index 0000000..6aac8ee
 --- /dev/null
 +++ b/crates/slot/src/music/frames.rs
 @@ -0,0 +1,202 @@
@@ -35510,7 +35510,7 @@ index 0000000..d3aed62
 +    let read = File::open(path).and_then(|mut f| f.read_exact(&mut head));
 +    match (read, head) {
 +        (Ok(()), [b'I', b'D', b'3', _, _, _, a, b, c, d]) => {
-+            let size = [a, b, c, d].iter();
++            let size = [a, b, c, d].into_iter();
 +            size.fold(0, |n, b| (n << 7) | u32::from(b & 0x7f)) + 10
 +        }
 +        _ => 0,
@@ -35581,7 +35581,7 @@ index 0000000..d3aed62
 +    let mut file = File::open(path).ok()?;
 +    file.seek(SeekFrom::Start(from.into())).ok()?;
 +    let mut buf = vec![0; PIECE];
-+    let (mut base, mut have, mut at) = (u64::from(from), 0, 0);
++    let (mut base, mut have, mut at) = (u64::from(from), 0usize, 0usize);
 +    let mut gone = 0.0;
 +    loop {
 +        if at + 4 > have {
