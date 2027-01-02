@@ -35481,6 +35481,214 @@ index 0000000..3f9b2ac
 +        }
 +    }
 +}
+diff --git a/crates/slot/src/music/frames.rs b/crates/slot/src/music/frames.rs
+new file mode 100644
+index 0000000..d3aed62
+--- /dev/null
++++ b/crates/slot/src/music/frames.rs
+@@ -0,0 +1,202 @@
++//! Finding a time in an MP3, which has no index worth the name. Its frames each
++//! say how long they are, so from a place whose time is known the way to another
++//! near it can be counted, and only a long way is guessed at.
++
++use std::fs::File;
++use std::io::{Read, Seek, SeekFrom};
++use std::path::Path;
++
++/// Counting this far reads some ten megabytes, which is most of a second.
++const COUNT_MS: u32 = 15 * 60 * 1000;
++/// Never nearer the end than this, to have a frame to find.
++const TAIL: u32 = 16 * 1024;
++const PIECE: usize = 64 * 1024;
++
++/// A time, in ms, and the byte it is at.
++pub type Spot = (u32, u32);
++
++/// The size of the tag an MP3 begins with, which may have a big picture in it.
++pub fn tag_bytes(path: &Path) -> u32 {
++    let mut head = [0; 10];
++    let read = File::open(path).and_then(|mut f| f.read_exact(&mut head));
++    match (read, head) {
++        (Ok(()), [b'I', b'D', b'3', _, _, _, a, b, c, d]) => {
++            let size = [a, b, c, d].iter();
++            size.fold(0, |n, b| (n << 7) | u32::from(b & 0x7f)) + 10
++        }
++        _ => 0,
++    }
++}
++
++/// The byte `ms` is at in a file `end` ms long, given one spot that is known.
++pub fn find(path: &Path, ms: u32, end: u32, known: Option<Spot>) -> u32 {
++    let size = std::fs::metadata(path).map_or(0, |m| m.len());
++    let size = u32::try_from(size).unwrap_or(u32::MAX);
++    let first = (0, tag_bytes(path));
++    let known = known.filter(|k| k.1 > first.1).unwrap_or(first);
++    let near = [known, first]
++        .into_iter()
++        .filter(|k| k.0.abs_diff(ms) <= COUNT_MS)
++        .find_map(|k| match ms >= k.0 {
++            true => on(path, k, ms),
++            false => back(path, first, k, ms),
++        });
++    let byte = near.unwrap_or_else(|| match ms >= known.0 {
++        true => between(known, (end, size), ms),
++        false => between(first, known, ms),
++    });
++    byte.min(size.saturating_sub(TAIL)).max(1)
++}
++
++fn between(a: Spot, b: Spot, ms: u32) -> u32 {
++    let wide = u64::from(b.1.saturating_sub(a.1));
++    let long = u64::from(b.0.saturating_sub(a.0)).max(1);
++    a.1 + (wide * u64::from(ms - a.0).min(long) / long) as u32
++}
++
++fn on(path: &Path, from: Spot, ms: u32) -> Option<u32> {
++    let far = f64::from(ms - from.0);
++    let mut last = None;
++    walk(path, from.1, |gone, byte| {
++        last = Some(byte);
++        gone < far
++    })?;
++    last
++}
++
++/// There is no counting backwards, so from somewhere before it up to the spot
++/// that is known.
++fn back(path: &Path, first: Spot, from: Spot, ms: u32) -> Option<u32> {
++    let far = from.0 - ms;
++    let rate = f64::from(from.1 - first.1) / f64::from(from.0.max(1));
++    for more in [1.5, 4.0, 16.0] {
++        let by = (f64::from(far) * rate * more) as u32;
++        let start = from.1.saturating_sub(by).max(first.1);
++        let mut passed: Vec<(f64, u32)> = Vec::new();
++        walk(path, start, |gone, byte| {
++            passed.push((gone, byte));
++            byte < from.1
++        })?;
++        let to = passed.last()?.0 - f64::from(far);
++        if to >= 0.0 || start == first.1 {
++            let at = passed.partition_point(|(gone, _)| *gone <= to.max(0.0));
++            return passed.get(at.saturating_sub(1)).map(|(_, byte)| *byte);
++        }
++    }
++    None
++}
++
++/// Every frame from `from`: the ms since there and its byte, until `each` has
++/// had enough or the file ends. `None` if it could not be read.
++fn walk(path: &Path, from: u32, mut each: impl FnMut(f64, u32) -> bool) -> Option<()> {
++    let mut file = File::open(path).ok()?;
++    file.seek(SeekFrom::Start(from.into())).ok()?;
++    let mut buf = vec![0; PIECE];
++    let (mut base, mut have, mut at) = (u64::from(from), 0, 0);
++    let mut gone = 0.0;
++    loop {
++        if at + 4 > have {
++            // A long frame may end beyond what has been read.
++            let skip = at.saturating_sub(have);
++            buf.copy_within(at.min(have)..have, 0);
++            let kept = have - at.min(have);
++            base += at as u64;
++            file.seek(SeekFrom::Current(skip as i64)).ok()?;
++            (have, at) = (kept, 0);
++            while have < buf.len() {
++                match file.read(&mut buf[have..]).ok()? {
++                    0 => break,
++                    n => have += n,
++                }
++            }
++            if have < 4 {
++                return Some(());
++            }
++        }
++        match frame([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]) {
++            Some((bytes, ms)) => {
++                if !each(gone, u32::try_from(base + at as u64).ok()?) {
++                    return Some(());
++                }
++                gone += ms;
++                at += bytes;
++            }
++            None => at += 1,
++        }
++    }
++}
++
++/// The length of a layer III frame, in bytes and in ms, from its header.
++fn frame(head: [u8; 4]) -> Option<(usize, f64)> {
++    const ONE: [u32; 14] = [
++        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
++    ];
++    const TWO: [u32; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
++    if head[0] != 0xff || head[1] & 0xe6 != 0xe2 {
++        return None;
++    }
++    let (rates, samples, slower) = match (head[1] >> 3) & 3 {
++        3 => (ONE, 1152, 1),
++        2 => (TWO, 576, 2),
++        0 => (TWO, 576, 4),
++        _ => return None,
++    };
++    let rate = *rates.get(usize::from(head[2] >> 4).checked_sub(1)?)? * 1000;
++    let hz = [44_100, 48_000, 32_000].get(usize::from((head[2] >> 2) & 3))? / slower;
++    let pad = u32::from((head[2] >> 1) & 1);
++    let bytes = samples / 8 * rate / hz + pad;
++    Some((
++        bytes as usize,
++        f64::from(samples) * 1000.0 / f64::from(hz),
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// 64 kbit/s then 320, at 44.1 kHz, after a tag.
++    fn song(dir: &Path) -> (std::path::PathBuf, Vec<u32>) {
++        let mut b = b"ID3\x04\0\0\0\0\x07\x68".to_vec();
++        b.resize(10 + (7 << 7) + 0x68, 0xff);
++        let mut starts = Vec::new();
++        for i in 0..6_000 {
++            starts.push(b.len() as u32);
++            let (code, n) = if i < 3_000 { (0x50, 208) } else { (0xe0, 1044) };
++            b.extend([0xff, 0xfb, code, 0]);
++            b.resize(b.len() + n - 4, 0);
++        }
++        let path = dir.join("a.mp3");
++        std::fs::write(&path, b).expect("write");
++        (path, starts)
++    }
++
++    #[test]
++    fn a_time_is_found_however_the_rate_changes() {
++        let dir = tempfile::tempdir().expect("temp dir");
++        let (path, starts) = song(dir.path());
++        assert_eq!(tag_bytes(&path), starts[0]);
++        let ms = |i: usize| (i as f64 * 1152.0 / 44.1) as u32;
++        let end = ms(6_000);
++        for from in [0, 40, 2_900, 3_100, 5_000] {
++            for to in [1, 500, 2_999, 3_001, 4_500] {
++                let byte = find(&path, ms(to), end, Some((ms(from), starts[from])));
++                let got = starts.iter().position(|s| *s == byte);
++                let got = got.expect("the start of a frame");
++                assert!(got.abs_diff(to) <= 1, "{from} to {to}: {got}");
++            }
++        }
++        // With nothing known it counts from the front.
++        let byte = find(&path, ms(3_500), end, None);
++        assert!(starts[3_499..=3_501].contains(&byte));
++    }
++
++    #[test]
++    fn rubbish_is_guessed_at() {
++        let dir = tempfile::tempdir().expect("temp dir");
++        let path = dir.path().join("a.mp3");
++        std::fs::write(&path, vec![0; 100_000]).expect("write");
++        assert_eq!(find(&path, 500, 1_000, None), 50_000);
++        assert_eq!(find(&dir.path().join("none.mp3"), 500, 1_000, None), 1);
++    }
++}
 diff --git a/crates/slot/src/music/index.rs b/crates/slot/src/music/index.rs
 new file mode 100644
 index 0000000..aec687e
@@ -36774,10 +36982,10 @@ index 0000000..d8b6440
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..a04d11f
+index 0000000..0bd6b5f
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1621 @@
+@@ -0,0 +1,1622 @@
 +//! The shelves beside the games, of CDs, of songs by artist, of playlists and of
 +//! audiobooks, and the player that what is on them goes into. It gets its cases
 +//! ready as soon as there is no game to be in the way of, and gives everything
@@ -36790,6 +36998,7 @@ index 0000000..a04d11f
 +mod books;
 +mod cache;
 +mod cover;
++mod frames;
 +mod index;
 +pub mod library;
 +mod m4b;
@@ -38401,10 +38610,10 @@ index 0000000..a04d11f
 +}
 diff --git a/crates/slot/src/music/player.rs b/crates/slot/src/music/player.rs
 new file mode 100644
-index 0000000..61a9bd2
+index 0000000..f34ab80
 --- /dev/null
 +++ b/crates/slot/src/music/player.rs
-@@ -0,0 +1,769 @@
+@@ -0,0 +1,737 @@
 +//! Plays a disc into slot's own audio ring.
 +//!
 +//! Two threads: one reads and decodes about a second and a half ahead, so a
@@ -38413,8 +38622,6 @@ index 0000000..61a9bd2
 +//!
 +//! Times are always the song's own, however fast a book is being read.
 +
-+use std::fs::File;
-+use std::io::Read;
 +use std::path::{Path, PathBuf};
 +use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 +use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -38428,6 +38635,7 @@ index 0000000..61a9bd2
 +use symphonia::core::formats::{FormatReader, SeekMode, SeekTo};
 +use symphonia::core::units::Time;
 +
++use super::frames;
 +use super::library::{self, has_ext};
 +use super::stretch::Stretch;
 +use crate::audio::{volume, Ring, OUTPUT_HZ};
@@ -38444,9 +38652,6 @@ index 0000000..61a9bd2
 +const IDLE_NAP: Duration = Duration::from_millis(20);
 +const DARK_NAP: Duration = Duration::from_millis(40);
 +const DARK_IDLE_NAP: Duration = Duration::from_millis(200);
-+
-+/// An MP3 is never opened nearer its end than this, to have a frame to find.
-+const TAIL: u32 = 16 * 1024;
 +
 +/// A song, or a chapter of a file with more of them.
 +#[derive(Clone)]
@@ -38881,8 +39086,8 @@ index 0000000..61a9bd2
 +        if self.by_byte() {
 +            self.song = None;
 +            if to.byte == 0 && ms > 0 {
-+                let from = (was.0, was.1.byte);
-+                self.at.byte = self.guess(ms, if same { from } else { (0, 0) });
++                let known = Some((was.0, was.1.byte)).filter(|_| same);
++                self.at.byte = self.find(ms, known);
 +            }
 +            return;
 +        }
@@ -38927,26 +39132,11 @@ index 0000000..61a9bd2
 +        (self.made * 10 * u64::from(self.speed) / u64::from(self.hz)) as u32
 +    }
 +
-+    /// Where in an MP3 a time is, between what is known of it: its two ends, and
-+    /// `from`, a time and its byte. To go over half a minute that is as good as
-+    /// an index, however much the rate goes up and down elsewhere.
-+    fn guess(&self, ms: u32, from: (u32, u32)) -> u32 {
++    fn find(&self, ms: u32, known: Option<frames::Spot>) -> u32 {
 +        let path = &self.songs[self.at.track].path;
-+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
-+        let size = u32::try_from(size).unwrap_or(u32::MAX);
 +        let cuts = self.songs.iter().filter(|s| s.path == *path);
 +        let end = cuts.map(|s| s.start + s.secs.unwrap_or(0) * 1000).max();
-+        let first = (0, tag_bytes(path));
-+        let from = if from.1 > first.1 { from } else { first };
-+        let (a, b) = match ms >= from.0 {
-+            true => (from, (end.unwrap_or(0), size)),
-+            false => (first, from),
-+        };
-+        let wide = u64::from(b.1.saturating_sub(a.1));
-+        let long = u64::from(b.0.saturating_sub(a.0)).max(1);
-+        let past = u64::from(ms - a.0).min(long);
-+        let byte = a.1 + (wide * past / long) as u32;
-+        byte.min(size.saturating_sub(TAIL)).max(1)
++        frames::find(path, ms, end.unwrap_or(0), known)
 +    }
 +
 +    fn open(&mut self) -> bool {
@@ -38956,7 +39146,7 @@ index 0000000..61a9bd2
 +        match Song::open(path, from) {
 +            Ok(mut song) => {
 +                if by_byte && from == 0 {
-+                    song.byte = tag_bytes(path);
++                    song.byte = frames::tag_bytes(path);
 +                }
 +                self.song = Some(song);
 +                true
@@ -39058,19 +39248,6 @@ index 0000000..61a9bd2
 +        }
 +        self.pending.drain(..sent);
 +        true
-+    }
-+}
-+
-+/// The size of the tag an MP3 begins with, which may have a big picture in it.
-+fn tag_bytes(path: &Path) -> u32 {
-+    let mut head = [0; 10];
-+    let read = File::open(path).and_then(|mut f| f.read_exact(&mut head));
-+    match (read, head) {
-+        (Ok(()), [b'I', b'D', b'3', _, _, _, a, b, c, d]) => {
-+            let size = [a, b, c, d].iter().fold(0, |n, b| (n << 7) | u32::from(b & 0x7f));
-+            size + 10
-+        }
-+        _ => 0,
 +    }
 +}
 +
@@ -39815,7 +39992,7 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..dc3fe3a
+index 0000000..6337a66
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
 @@ -0,0 +1,1204 @@
@@ -40980,7 +41157,7 @@ index 0000000..dc3fe3a
 +    // Into the next chapter by itself, which is the same file.
 +    r.press(Btn::Right);
 +    r.press(Btn::A);
-+    r.run(0.5);
++    r.run(0.9);
 +    assert_eq!(r.track(), 2);
 +    assert!(near(r.pitch(0.4), 550.0), "{} Hz", r.pitch(0.4));
 +}
