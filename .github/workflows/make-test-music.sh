@@ -99,5 +99,7 @@ cat >"$p/b.m3u8" <<'LIST'
 LIST
 art "$p/b.png" 500x500 0x10002b 0xe0aaff
 printf 'E:\\Music\\three tones\\B.FLAC\r\nE:\\Music\\Come On\\01.flac\r\n' >"$p/Written on a PC.m3u"
+printf 'Music/Three Tones/c.mp3\n' >"$p/By hand.m3u8"
+printf 'Music/Not On The Card/1.flac\n' >"$p/Lost.m3u8"
 
 find "$out" -type f | sort

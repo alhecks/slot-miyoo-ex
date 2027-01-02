@@ -354,10 +354,10 @@ index 2b2107e..8aa7eb7 100644
  mod blit_tests {
      use super::{blend, modulate, white, Image, Scratch, OPAQUE_ENOUGH};
 diff --git a/crates/slot-power/src/device.rs b/crates/slot-power/src/device.rs
-index fb49006..b766319 100644
+index fb49006..71584ec 100644
 --- a/crates/slot-power/src/device.rs
 +++ b/crates/slot-power/src/device.rs
-@@ -149,11 +149,54 @@ pub struct DevicePlatform {
+@@ -149,11 +149,59 @@ pub struct DevicePlatform {
      rtc: Option<PathBuf>,
      motor: Option<Motor>,
      led: Option<Led>,
@@ -391,13 +391,18 @@ index fb49006..b766319 100644
 +                p.set_slow(false);
 +            }
 +        }
-+        let (governor, khz) = (p.cpu("scaling_governor"), p.cpu("scaling_available_frequencies"));
++        let (governor, khz) = (
++            p.cpu("scaling_governor"),
++            p.cpu("scaling_available_frequencies"),
++        );
 +        eprintln!("slot: cpu {governor:?}, steps {khz:?} kHz");
 +        p
 +    }
 +
 +    fn cpu_file(&self, name: &str) -> PathBuf {
-+        self.sysfs.join("devices/system/cpu/cpu0/cpufreq").join(name)
++        self.sysfs
++            .join("devices/system/cpu/cpu0/cpufreq")
++            .join(name)
 +    }
 +
 +    fn cpu(&self, name: &str) -> String {
@@ -413,7 +418,7 @@ index fb49006..b766319 100644
      }
  
      pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
-@@ -204,6 +247,7 @@ impl DevicePlatform {
+@@ -204,6 +252,7 @@ impl DevicePlatform {
              rtc,
              motor,
              led,
@@ -421,7 +426,7 @@ index fb49006..b766319 100644
          }
      }
  
-@@ -668,6 +712,15 @@ fn headphones_in(gpio: &str) -> bool {
+@@ -668,6 +717,13 @@ fn headphones_in(gpio: &str) -> bool {
          .is_some_and(|(_, state)| state.split_whitespace().nth(1) == Some("hi"))
  }
  
@@ -429,15 +434,13 @@ index fb49006..b766319 100644
 +fn slow_khz(steps: &str, now: &str) -> Option<u32> {
 +    let now: u32 = now.parse().ok()?;
 +    let steps = steps.split_whitespace().filter_map(|s| s.parse().ok());
-+    steps
-+        .filter(|khz| (SLOW_KHZ..now).contains(khz))
-+        .min()
++    steps.filter(|khz| (SLOW_KHZ..now).contains(khz)).min()
 +}
 +
  fn backlight_value(step: u8, max: u32) -> u32 {
      let step = u32::from(step).min(TOP_STEP);
      if step == 0 {
-@@ -735,6 +788,60 @@ impl Platform for DevicePlatform {
+@@ -735,6 +791,60 @@ impl Platform for DevicePlatform {
          }
      }
  
@@ -498,7 +501,7 @@ index fb49006..b766319 100644
      /// Which Miyoo this is, told apart by what the hardware has rather than
      /// by a model string none of them carries.
      ///
-@@ -871,6 +978,12 @@ impl Platform for DevicePlatform {
+@@ -871,6 +981,12 @@ impl Platform for DevicePlatform {
              .unwrap_or(0)
      }
  
@@ -511,7 +514,7 @@ index fb49006..b766319 100644
      fn set_clock(&mut self, secs: i64) {
          ran(
              "date",
-@@ -1044,6 +1157,16 @@ mod miyoo_bitmap_tests {
+@@ -1044,6 +1160,19 @@ mod miyoo_bitmap_tests {
          }
      }
  
@@ -519,7 +522,10 @@ index fb49006..b766319 100644
 +    fn the_slow_step_leaves_room_for_music() {
 +        let steps = "400000 600000 800000 1200000";
 +        assert_eq!(super::slow_khz(steps, "1200000"), Some(600_000));
-+        assert_eq!(super::slow_khz("1200000 1000000", "1200000"), Some(1_000_000));
++        assert_eq!(
++            super::slow_khz("1200000 1000000", "1200000"),
++            Some(1_000_000)
++        );
 +        assert_eq!(super::slow_khz(steps, "600000"), None, "slow already");
 +        assert_eq!(super::slow_khz("", "1200000"), None);
 +        assert_eq!(super::slow_khz(steps, ""), None, "no such control");
@@ -929,7 +935,7 @@ index 30ce1d2..6d11d5a 100644
          lid_off_min,
          bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
 diff --git a/crates/slot-store/tests/durability.rs b/crates/slot-store/tests/durability.rs
-index adf112b..448cbd9 100644
+index adf112b..781807c 100644
 --- a/crates/slot-store/tests/durability.rs
 +++ b/crates/slot-store/tests/durability.rs
 @@ -2,8 +2,9 @@ mod common;
@@ -938,9 +944,9 @@ index adf112b..448cbd9 100644
  use slot_store::{
 -    atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, GbPalette,
 -    Platform, Recent, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS, FF_SPEED_DEFAULT,
-+    atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, Carousel, GbPalette,
-+    Platform, Recent, ScrollSound, Shader, SlotState, WallpaperPick, WallpaperTint, FF_SPEEDS,
-+    FF_SPEED_DEFAULT,
++    atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, Carousel,
++    GbPalette, Platform, Recent, ScrollSound, Shader, SlotState, WallpaperPick, WallpaperTint,
++    FF_SPEEDS, FF_SPEED_DEFAULT,
  };
  use tempfile::tempdir;
  
@@ -32082,19 +32088,26 @@ index 0000000..4c7f843
 +    assert_eq!(l.lines, ["RAIN 雨の歌 AGAIN"]);
 +}
 diff --git a/crates/slot-ui/tests/quick_menu.rs b/crates/slot-ui/tests/quick_menu.rs
-index 426d905..8f6c9f7 100644
+index 426d905..81830d7 100644
 --- a/crates/slot-ui/tests/quick_menu.rs
 +++ b/crates/slot-ui/tests/quick_menu.rs
-@@ -80,7 +80,7 @@ fn the_fast_forward_row_offers_off_and_the_four_ceilings_the_card_can_hold() {
+@@ -80,7 +80,14 @@ fn the_fast_forward_row_offers_off_and_the_four_ceilings_the_card_can_hold() {
  fn the_rows_run_in_the_order_the_user_chose() {
      assert_eq!(
          QuickRow::MAIN.map(QuickRow::label),
 -        ["General", "Screen", "Gameplay", "Controls", "About"]
-+        ["General", "Carousels", "Screen", "Gameplay", "Controls", "About"]
++        [
++            "General",
++            "Carousels",
++            "Screen",
++            "Gameplay",
++            "Controls",
++            "About"
++        ]
      );
      assert_eq!(
          QuickRow::GENERAL.map(QuickRow::label),
-@@ -90,10 +90,16 @@ fn the_rows_run_in_the_order_the_user_chose() {
+@@ -90,10 +97,16 @@ fn the_rows_run_in_the_order_the_user_chose() {
              "Wallpaper Tint",
              "Recents",
              "Game Titles",
@@ -32111,7 +32124,7 @@ index 426d905..8f6c9f7 100644
      assert_eq!(
          QuickRow::CONTROL_PAGES.map(QuickRow::label),
          ["Shelf", "Shortcuts", "In-Game"]
-@@ -158,10 +164,12 @@ fn the_rows_run_in_the_order_the_user_chose() {
+@@ -158,10 +171,12 @@ fn the_rows_run_in_the_order_the_user_chose() {
              QuickRow::Controls,
              QuickRow::ControlsShelf,
              QuickRow::ControlsInGame,
@@ -32125,7 +32138,7 @@ index 426d905..8f6c9f7 100644
          &QuickRow::MAIN[..],
          &QuickRow::SCREEN[..],
          &QuickRow::SCREEN_GENERAL[..],
-@@ -234,6 +242,9 @@ fn the_values_read_as_the_menu_prints_them() {
+@@ -234,6 +249,9 @@ fn the_values_read_as_the_menu_prints_them() {
              "7",
              "8",
              "9",
@@ -33385,16 +33398,18 @@ literal 0
 HcmV?d00001
 
 diff --git a/crates/slot/src/app.rs b/crates/slot/src/app.rs
-index 1514809..26b2885 100644
+index 1514809..c3ac335 100644
 --- a/crates/slot/src/app.rs
 +++ b/crates/slot/src/app.rs
-@@ -8,8 +8,8 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
+@@ -7,9 +7,9 @@ use slot_input::{Action, Btn, RawEvent, MENU_DOUBLE_TAP_MS, MUTE_CHORD_MS};
+ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
  use slot_retro::LinkChannel;
  use slot_store::{
-     format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BezelPick, Cart, Core,
+-    format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BezelPick, Cart, Core,
 -    GbColors, Platform, Recent, Shader, SlotState, StateEntry, StateRing, WallpaperPick,
 -    WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
-+    Carousel, GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing,
++    format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BezelPick, Carousel, Cart,
++    Core, GbColors, Platform, Recent, ScrollSound, Shader, SlotState, StateEntry, StateRing,
 +    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
  };
  use slot_ui::{
@@ -34131,10 +34146,10 @@ index 82029ca..e843036 100644
  pub mod session;
 diff --git a/crates/slot/src/music/cache.rs b/crates/slot/src/music/cache.rs
 new file mode 100644
-index 0000000..1d452d1
+index 0000000..386c54e
 --- /dev/null
 +++ b/crates/slot/src/music/cache.rs
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,251 @@
 +//! What a disc's folder boiled down to, kept on the card. Without it every
 +//! start-up opens every song for its tags and shrinks every cover again.
 +
@@ -34341,7 +34356,10 @@ index 0000000..1d452d1
 +        assert_eq!(now.tracks[0].path, disc.songs[1]);
 +        assert_eq!((now.tracks[0].secs, now.tracks[1].secs), (Some(61), None));
 +        assert_eq!(now.tracks[0].artist, "Ann & Bob");
-+        assert_eq!((now.tracks[0].album.as_str(), now.tracks[0].by.as_str()), ("", "Ann"));
++        assert_eq!(
++            (now.tracks[0].album.as_str(), now.tracks[0].by.as_str()),
++            ("", "Ann")
++        );
 +        assert_eq!(now.cover.pixels(), was.cover.pixels());
 +        assert_eq!(cache.tracks(&disc), Some(now.tracks));
 +    }
@@ -34911,10 +34929,10 @@ index 0000000..3f9b2ac
 +}
 diff --git a/crates/slot/src/music/index.rs b/crates/slot/src/music/index.rs
 new file mode 100644
-index 0000000..ba8b639
+index 0000000..c9bb40c
 --- /dev/null
 +++ b/crates/slot/src/music/index.rs
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,345 @@
 +//! Every song on the card, and the two shelves made out of them: all of them and
 +//! then each artist's, and the playlists.
 +//!
@@ -35059,7 +35077,7 @@ index 0000000..ba8b639
 +            let (name, lines) = parse(&bytes);
 +            let found: Vec<usize> = lines
 +                .iter()
-+                .filter_map(|l| at.get(&place(root, l)?).copied())
++                .filter_map(|l| places(root, l).find_map(|p| at.get(&p).copied()))
 +                .collect();
 +            if found.len() < lines.len() {
 +                let lost = lines.len() - found.len();
@@ -35145,20 +35163,21 @@ index 0000000..ba8b639
 +    (name, songs)
 +}
 +
-+/// A playlist's line as a `key`. One written on a PC has backslashes, and may
-+/// have the drive the card was.
-+fn place(root: &Path, line: &str) -> Option<String> {
++/// Where a playlist's line may mean, as `key`s, likeliest first. One written on a
++/// PC has backslashes, and may have the drive the card was. One with no root is
++/// from the playlist's folder, but by hand it gets written from the card's top.
++fn places(root: &Path, line: &str) -> impl Iterator<Item = String> {
 +    let line = line.replace('\\', "/");
 +    let line = match line.as_bytes() {
 +        [drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &line[2..],
 +        _ => line.as_str(),
 +    };
 +    let top = format!("{}/", root.to_string_lossy());
-+    let path = match (line.strip_prefix(&top), line.strip_prefix('/')) {
-+        (Some(rest), _) | (None, Some(rest)) => PathBuf::from(rest),
-+        (None, None) => Path::new(DIR).join(line),
++    let paths = match (line.strip_prefix(&top), line.strip_prefix('/')) {
++        (Some(rest), _) | (None, Some(rest)) => [Some(PathBuf::from(rest)), None],
++        (None, None) => [Some(Path::new(DIR).join(line)), Some(PathBuf::from(line))],
 +    };
-+    key(&path)
++    paths.into_iter().flatten().filter_map(|p| key(&p))
 +}
 +
 +/// A path from the top of the card, however it was spelled: the card's file
@@ -35190,10 +35209,18 @@ index 0000000..ba8b639
 +            "/mnt/SDCARD/Music/Album/01 One.flac",
 +            "../music/./ALBUM/01 one.FLAC",
 +        ] {
-+            let at = place(root, line);
++            let at = places(root, line).next();
 +            assert_eq!(at.as_deref(), Some("music/album/01 one.flac"), "{line}");
 +        }
-+        assert_eq!(place(root, "../../etc/passwd"), None);
++        let by_hand: Vec<String> = places(root, "Music/Album/01 One.flac").collect();
++        assert_eq!(
++            by_hand,
++            [
++                "playlists/music/album/01 one.flac",
++                "music/album/01 one.flac"
++            ]
++        );
++        assert_eq!(places(root, "../../etc/passwd").next(), None);
 +    }
 +
 +    #[test]
@@ -35219,7 +35246,10 @@ index 0000000..ba8b639
 +    #[test]
 +    fn everything_comes_first_and_then_each_artist() {
 +        let mut index = Index::default();
-+        index.add(0, vec![song("Zed", "The Ants", "Two"), song("B", "the ants", "Two")]);
++        index.add(
++            0,
++            vec![song("Zed", "The Ants", "Two"), song("B", "the ants", "Two")],
++        );
 +        index.add(1, vec![song("C", "The Ants", "One"), song("A", "", "")]);
 +        index.add(2, vec![song("D", "Bees", "X")]);
 +        index.sort(Path::new("/nowhere"));
@@ -35229,10 +35259,16 @@ index 0000000..ba8b639
 +        );
 +        let titles = |m: &Mix| -> Vec<&str> {
 +            let songs = m.songs.iter();
-+            songs.map(|i| index.songs[*i].track.title.as_str()).collect()
++            songs
++                .map(|i| index.songs[*i].track.title.as_str())
++                .collect()
 +        };
 +        assert_eq!(titles(&index.artists[0]), ["A", "B", "C", "D", "Zed"]);
-+        assert_eq!(titles(&index.artists[1]), ["C", "Zed", "B"], "album by album");
++        assert_eq!(
++            titles(&index.artists[1]),
++            ["C", "Zed", "B"],
++            "album by album"
++        );
 +    }
 +
 +    #[test]
@@ -35754,10 +35790,10 @@ index 0000000..1d38eac
 +}
 diff --git a/crates/slot/src/music/mod.rs b/crates/slot/src/music/mod.rs
 new file mode 100644
-index 0000000..16c8edb
+index 0000000..ff3aa77
 --- /dev/null
 +++ b/crates/slot/src/music/mod.rs
-@@ -0,0 +1,1443 @@
+@@ -0,0 +1,1451 @@
 +//! The music shelves beside the games, of CDs, of songs by artist and of
 +//! playlists, and the player that what is on them goes into. It gets its cases ready as soon as there is no game to be in the way
 +//! of, and gives everything back when one starts.
@@ -36565,7 +36601,10 @@ index 0000000..16c8edb
 +            return look.detail.caption();
 +        }
 +        let names = self.row(key.0).and_then(|r| r.names.as_ref());
-+        names.and_then(|n| n.get(key.1)).cloned().unwrap_or_default()
++        names
++            .and_then(|n| n.get(key.1))
++            .cloned()
++            .unwrap_or_default()
 +    }
 +
 +    fn heading(&self, which: Carousel) -> String {
@@ -36688,7 +36727,12 @@ index 0000000..16c8edb
 +            self.centred(c, none, 28, ink, canvas, 176.0 + dy, out);
 +            self.centred(c, how, 17, ink, canvas, 218.0 + dy, out);
 +        } else {
-+            let caption = self.title((which, index));
++            let mut caption = self.title((which, index));
++            let look = self.looks.get(&(which, index));
++            // It will not open, so it says why.
++            if look.is_some_and(|l| l.detail.tracks.is_empty()) {
++                caption += ": its songs were not found on the card";
++            }
 +            self.draw_cases(which, canvas, dy, out);
 +            self.centred(c, &caption, 17, ink, canvas, 370.0 + dy, out);
 +        }
@@ -38257,10 +38301,10 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..d2e4d01
+index 0000000..d5b87b9
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
-@@ -0,0 +1,1044 @@
+@@ -0,0 +1,1059 @@
 +//! The CD shelf from the buttons to the ring, over real FLAC and MP3 files.
 +//!
 +//! The songs are tones made by ffmpeg, so they come from outside:
@@ -39203,7 +39247,7 @@ index 0000000..d2e4d01
 +    r.deck(Btn::Up);
 +    r.settle();
 +    assert_eq!(r.carousel(), Carousel::Playlists);
-+    assert_eq!(r.f.music().titles(), ["夜のドライブ", "Written on a PC"]);
++    assert_eq!(r.f.music().titles(), ["夜のドライブ", "By hand", "Lost", "Written on a PC"]);
 +    r.shot("35 playlists");
 +    r.play("夜のドライブ");
 +    for (i, pitch) in [550.0, 330.0, 770.0].into_iter().enumerate() {
@@ -39216,6 +39260,17 @@ index 0000000..d2e4d01
 +    r.press(Btn::B);
 +    r.play("Written on a PC");
 +    assert!(near(r.pitch(0.4), 440.0), "{} Hz", r.pitch(0.4));
++    r.press(Btn::B);
++    r.play("By hand");
++    assert!(near(r.pitch(0.4), 550.0), "{} Hz", r.pitch(0.4));
++
++    r.press(Btn::B);
++    r.find("Lost");
++    r.settle();
++    r.press(Btn::A);
++    r.run(0.3);
++    assert_eq!(r.view(), View::Shelf, "nothing in it to play");
++    r.shot("39 a playlist with nothing");
 +}
 +
 +#[test]
@@ -39268,7 +39323,11 @@ index 0000000..d2e4d01
 +    r.press(Btn::B);
 +    r.run(0.3);
 +    r.deck(Btn::Down);
-+    assert_eq!(r.carousel(), Carousel::Playlists, "and there is nowhere to go");
++    assert_eq!(
++        r.carousel(),
++        Carousel::Playlists,
++        "and there is nowhere to go"
++    );
 +}
 +
 +#[test]
