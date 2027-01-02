@@ -39992,7 +39992,7 @@ index 0000000..6437175
 +}
 diff --git a/crates/slot/tests/music.rs b/crates/slot/tests/music.rs
 new file mode 100644
-index 0000000..6337a66
+index 0000000..c0c9536
 --- /dev/null
 +++ b/crates/slot/tests/music.rs
 @@ -0,0 +1,1204 @@
@@ -41182,9 +41182,9 @@ index 0000000..6337a66
 +    r.run(0.5);
 +    assert_eq!(r.track(), 1, "held, it goes on into the second file");
 +    r.run(1.0);
++    let heard = at(&r);
 +    r.press(Btn::A);
 +    r.run(0.3);
-+    let heard = at(&r);
 +    let (track, ms) = (r.track(), r.ms());
 +    r.shot("43 a book of files");
 +
@@ -41198,7 +41198,7 @@ index 0000000..6337a66
 +    assert_eq!(r.track(), track);
 +    assert!(r.ms() >= ms.saturating_sub(100), "{} after {ms}", r.ms());
 +    let now = at(&r);
-+    assert!((now - heard).abs() < 1.5, "left at {heard} s, back at {now}");
++    assert!((-0.5..2.0).contains(&(now - heard)), "left at {heard} s, back at {now}");
 +}
 diff --git a/crates/slot/tests/quick_menu.rs b/crates/slot/tests/quick_menu.rs
 index af33030..58d9720 100644
